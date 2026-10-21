@@ -49,6 +49,7 @@ minecraft {
 apply from: "gradle/scripts/version.gradle"
 
 repositories {
+    mavenLocal()
     maven {
         name = "chickenbones"
         url = "https://chickenbones.net/maven/"
@@ -107,6 +108,13 @@ dependencies {
     implementation "codechicken:CodeChickenCore:1.7.10-1.0.7.47:dev"
     implementation "codechicken:NotEnoughItems:1.7.10-1.0.5.120:dev"
     implementation "appeng:appliedenergistics2:rv3-beta-6:dev"
+
+    // TFRU-series dependencies (pulled from the local maven repository)
+    implementation "cn.kuzuanpa:gregtech6-TFRU:6.17.05.7:dev"
+    implementation "cn.kuzuanpa:TerraFirmaCraft-TFRU:0.83.0:dev"
+    implementation "cn.kuzuanpa:TFCTech-TFRU:0.3.0:dev"
+    implementation "cn.kuzuanpa:ktfruaddon:1.1.0:dev"
+    implementation "cn.kuzuanpa:LibVulpes-TFRU:0.2.10:universal"
 
     // real examples
     //compile 'com.mod-buildcraft:buildcraft:7.0.20:dev'  // adds buildcraft to the dev env
