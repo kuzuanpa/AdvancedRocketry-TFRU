@@ -13,7 +13,7 @@ import static org.lwjgl.opengl.GL11.*;
 import static zmaster587.advancedRocketry.client.render.planet.RenderPlanetarySky.drawTextureRect;
 
 public class DysonCloud implements IDysonSphere{
-    public long count = 2048;
+    public long count = 0;
     public short yaw = 0, pitch = 0;
     public NBTTagCompound writeToNBT(){
         NBTTagCompound nbt = new NBTTagCompound();
@@ -35,7 +35,7 @@ public class DysonCloud implements IDysonSphere{
 
         return this;
     }
-    Random rng = new Random();
+    Random rng = new Random(12345678);
     int bodyList = -1;
     float lastDrawListArgument = 0;
     static final ResourceLocation texture = new ResourceLocation("advancedrocketry:textures/env/dyson_sphere.png");
