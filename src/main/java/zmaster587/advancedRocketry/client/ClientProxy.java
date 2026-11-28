@@ -162,6 +162,7 @@ public class ClientProxy extends CommonProxy {
 	@Override
 	public void registerEventHandlers() {
 		super.registerEventHandlers();
+		zmaster587.advancedRocketry.client.render.planet.DysonSkyRenderer.register();
 		MinecraftForge.EVENT_BUS.register(new RocketEventHandler());
 
 		MinecraftForge.EVENT_BUS.register(ModuleContainerPan.class);

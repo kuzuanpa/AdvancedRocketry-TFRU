@@ -5,7 +5,7 @@ import net.minecraft.client.renderer.Tessellator;
 /**
  * Draws the flat quads the simulated bodies are painted onto.
  *
- * Bodies live on a shell around the camera, so each quad is built facing straight back at the origin rather
+ * Bodies use camera-relative positions, so each quad is built facing straight back at the origin rather
  * than being rotated into place - cheaper than a matrix push per body, and there are a lot of them.
  */
 public final class SkyBillboard {

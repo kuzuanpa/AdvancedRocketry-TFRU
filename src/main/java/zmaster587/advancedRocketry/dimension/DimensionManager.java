@@ -55,7 +55,7 @@ public class DimensionManager implements IGalaxy {
 	//Reference to the worldProvider for any dimension created through this system, normally WorldProviderPlanet, set in AdvancedRocketry.java in preinit
 	public static Class<? extends WorldProvider> planetWorldProvider;
 	private final HashMap<Integer,DimensionProperties> dimensionList;
-	private final @NotNull HashMap<Integer, StellarBody> starList;
+	private final @NotNull java.util.concurrent.ConcurrentHashMap<Integer, StellarBody> starList;
 
 	private static long nextSatelliteId;
     public final Set<Integer> knownPlanets;
@@ -81,7 +81,7 @@ public class DimensionManager implements IGalaxy {
 
     public DimensionManager() {
 		dimensionList = new HashMap<>();
-		starList = new HashMap<>();
+		starList = new java.util.concurrent.ConcurrentHashMap<>();
         StellarBody sol = new StellarBody();
 		sol.setTemperature(100);
 		sol.setId(0);

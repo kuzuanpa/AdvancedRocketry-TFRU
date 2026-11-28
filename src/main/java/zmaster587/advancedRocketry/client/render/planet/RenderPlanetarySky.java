@@ -1,6 +1,8 @@
 package zmaster587.advancedRocketry.client.render.planet;
 
 import net.minecraft.client.Minecraft;
+import zmaster587.advancedRocketry.api.stations.DysonCloud;
+import zmaster587.advancedRocketry.api.stations.DysonSphere;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.OpenGlHelper;
@@ -46,12 +48,11 @@ public class RenderPlanetarySky extends IRenderHandler {
 
 	/** Scratch list for depth sorting the simulated bodies, reused every frame */
 	private final List<SimUniverse.SimBody> sortedBodies = new ArrayList<>();
-
-	private static final double BODY_APPARENT_SIZE = 0.3D;
-
-	private static final double MAX_APPARENT_SHARE = 0.5D;
+	private final SkyProjection skyProjection = new SkyProjection();
 
 	private static final double STAR_MODEL_SCALE = 4.0D;
+	/** Selects the star representation by angular size, without changing its size or visibility. */
+	private static final double STAR_MODEL_MIN_APPARENT_SHARE = 0.0005D;
 
 	final Minecraft mc = Minecraft.getMinecraft();
 
@@ -473,66 +474,78 @@ public class RenderPlanetarySky extends IRenderHandler {
 		//A null viewpoint means we are somewhere the simulation does not know about, so there is nothing to
 		//draw the sky relative to; the random star field above still gives a backdrop
 		drawSimulatedBodies: if(viewpoint != null) {
-			//Reused between frames: this runs every frame and the body count is fixed
-			sortedBodies.clear();
-			sortedBodies.addAll(SimUniverse.getInstance().getAllBodies());
+			skyProjection.push();
+			GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_COLOR_BUFFER_BIT
+					| GL11.GL_CURRENT_BIT | GL11.GL_POLYGON_BIT);
+			try {
+				// Composite by real distance. Flat icon planes and their transparent corners must not
+				// write depth or cut holes in another body's image.
+				GL11.glDisable(GL11.GL_DEPTH_TEST);
+				GL11.glDepthMask(false);
+				//Reused between frames: this runs every frame and the body count is fixed
+				sortedBodies.clear();
+				sortedBodies.addAll(SimUniverse.getInstance().getAllBodies());
 
-			//Farthest first, so nearer bodies paint over them
-			Collections.sort(sortedBodies, (b1, b2) -> Double.compare(b2.distanceSqTo(viewpoint.x, viewpoint.y, viewpoint.z),
-                    b1.distanceSqTo(viewpoint.x, viewpoint.y, viewpoint.z)));
+				//Farthest first, so nearer bodies paint over them
+				Collections.sort(sortedBodies, (b1, b2) -> Double.compare(b2.distanceSqTo(viewpoint.x, viewpoint.y, viewpoint.z),
+							b1.distanceSqTo(viewpoint.x, viewpoint.y, viewpoint.z)));
 
-			for (SimUniverse.SimBody body : sortedBodies) {
-				double dx = body.x - viewpoint.x;
-				double dy = body.y - viewpoint.y;
-				double dz = body.z - viewpoint.z;
-				double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+				for (SimUniverse.SimBody body : sortedBodies) {
+					double dx = body.x - viewpoint.x;
+					double dy = body.y - viewpoint.y;
+					double dz = body.z - viewpoint.z;
+					double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
-				//The body we are standing on
-				if(dist <= 0.1) continue;
+					//The body we are standing on
+					if(dist <= 0.1) continue;
 
-				//Nearby bodies stay lit even in full daylight; distant ones fade with the star field
-				float stellarBright = (float) Math.max(starBrightness, 1F - dist/500F);
-				if(stellarBright < 0.01F) continue;
+					//Nearby bodies stay lit even in full daylight; distant ones fade with the star field
+					float stellarBright = (float) Math.max(starBrightness, 1F - dist/500F);
+					if(stellarBright < 0.01F) continue;
 
-				//Everything is painted onto a shell around the camera.  Farther bodies get pushed slightly
-				//further out so a planet can never be drawn in front of the star it orbits.
-				double depthOffset = Math.min(dist / 100.0, 75);
-				double shell = 25F + depthOffset;
-				double scale = shell / dist;
-				double renderX = dx * scale;
-				double renderY = dy * scale;
-				double renderZ = dz * scale;
+					// Use the XML-derived radius and actual camera-relative position. Apparent size is
+					// controlled by the configured mass/size and layout, not an angular cap or landing range.
+					double renderSize = body.getRadius();
 
-				double renderSize = Math.min(shell * MAX_APPARENT_SHARE,
-						Math.max(body.getCaptureRadius() * scale * BODY_APPARENT_SIZE, 0.01f));
+					GL11.glColor4f(1.0F, 1.0F, 1.0F, stellarBright);
 
-				GL11.glColor4f(1.0F, 1.0F, 1.0F, stellarBright);
+					if(body.isStar()) {
+						StellarBody stellar = DimensionManager.getInstance().getStar(body.getConfig().getStarId());
+						if(stellar == null) continue;
 
-				if(body.isStar()) {
-					StellarBody stellar = DimensionManager.getInstance().getStar(body.getConfig().getStarId());
-					if(stellar == null) continue;
+						float[] colorArray = stellar.getColor();
+						Vec3 stellarColor = Vec3.createVectorHelper(colorArray[0], colorArray[1], colorArray[2]);
 
-					float[] colorArray = stellar.getColor();
-					Vec3 stellarColor = Vec3.createVectorHelper(colorArray[0], colorArray[1], colorArray[2]);
+						if(renderSize / dist > STAR_MODEL_MIN_APPARENT_SHARE) {
+							// Star/Dyson rendering changes blending, culling and depth writes. Restore the
+							// transparent sky pass before drawing the next body.
+							GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_COLOR_BUFFER_BIT
+									| GL11.GL_CURRENT_BIT | GL11.GL_POLYGON_BIT);
+							try {
+								drawStar(tessellator, (float)dx, (float)dy, (float)dz, solarOrbitalDistance, (float)(renderSize / STAR_MODEL_SCALE), stellarColor, partialTicks, properties, stellar, stellarBright);
+							} finally {
+								GL11.glPopAttrib();
+							}
+						} else {
+							//Too small for the model to be worth it - a coloured speck reads the same
+							GL11.glColor4f((float) Math.min(1.0F, stellarColor.xCoord*1.2F), (float)Math.min(1.0F, stellarColor.yCoord*1.2F), (float)Math.min(1.0F, stellarColor.zCoord*1.2F), stellarBright);
+							mc.renderEngine.bindTexture(TextureResources.locationSunLODFar);
+							SkyBillboard.drawFacing(tessellator, dx, dy, dz, renderSize);
+						}
+					}
+					else {
+						//getPropertiesId, not getLandingDimId: a gas giant has an icon to draw even though there is
+						//nowhere on it to land
+						int dimId = body.getConfig().getPropertiesId();
+						if(dimId == SimUniverse.NO_DIMENSION) continue;
 
-					if(renderSize > .05F) {
-						drawStar(tessellator, (float)renderX, (float)renderY, (float)renderZ, solarOrbitalDistance, (float)(renderSize / STAR_MODEL_SCALE), stellarColor, partialTicks, properties, stellar, stellarBright);
-					} else {
-						//Too small for the model to be worth it - a coloured speck reads the same
-						GL11.glColor4f((float) Math.min(1.0F, stellarColor.xCoord*1.2F), (float)Math.min(1.0F, stellarColor.yCoord*1.2F), (float)Math.min(1.0F, stellarColor.zCoord*1.2F), stellarBright);
-						mc.renderEngine.bindTexture(TextureResources.locationSunLODFar);
-						SkyBillboard.drawFacing(tessellator, renderX, renderY, renderZ, renderSize);
+						mc.renderEngine.bindTexture(DimensionManager.getInstance().getDimensionProperties(dimId).getPlanetIcon());
+						SkyBillboard.drawFacing(tessellator, dx, dy, dz, renderSize);
 					}
 				}
-				else {
-					//getPropertiesId, not getLandingDimId: a gas giant has an icon to draw even though there is
-					//nowhere on it to land
-					int dimId = body.getConfig().getPropertiesId();
-					if(dimId == SimUniverse.NO_DIMENSION) continue;
-
-					mc.renderEngine.bindTexture(DimensionManager.getInstance().getDimensionProperties(dimId).getPlanetIcon());
-					SkyBillboard.drawFacing(tessellator, renderX, renderY, renderZ, renderSize);
-				}
+			} finally {
+				GL11.glPopAttrib();
+				skyProjection.pop();
 			}
 		}
 
@@ -629,11 +642,9 @@ public class RenderPlanetarySky extends IRenderHandler {
 		GL11.glPopMatrix();*/
 
 		GL11.glEnable(GL11.GL_TEXTURE_2D);
-		//Vanilla clears depth, draws the sky, then draws terrain.  The bodies above are drawn with depth writes
-		//on so the 3D star model self-occludes, which would then cull any terrain further away than the shell
-		//they sit on - so hand the terrain pass a clean buffer.
-		GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
+		// Legacy ring/station passes can write depth. Hand terrain a clean buffer and its original projection.
 		GL11.glDepthMask(true);
+		GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
 
 		RocketEventHandler.onPostWorldRender(partialTicks);
 	}
@@ -645,7 +656,9 @@ public class RenderPlanetarySky extends IRenderHandler {
 
 		float f10 = sunSize*15f;
 		float i1= f10 * 0.6F;
-        if(sun.dysonSphere != null)sun.dysonSphere.draw(0,0, i1,0,90,i1/500F,0.8F,(System.currentTimeMillis() % 36000) / 100F / (sun.dysonSphere.size+1));
+		DysonSphere sphere = sun.dysonSphere;
+		if (sphere != null) sphere.draw(0, 0, i1, 0, 90, i1 / 500F, 0.8F,
+				(System.currentTimeMillis() % 36000) / 100F / (sphere.size + 1));
 
 		//Set sun color
 		GL11.glColor4f((float)sunColor.xCoord, (float)sunColor.yCoord , (float)sunColor.zCoord , multiplier);
@@ -669,7 +682,9 @@ public class RenderPlanetarySky extends IRenderHandler {
 			GL11.glColor4f((float)sunColor.xCoord, (float)sunColor.yCoord , (float)sunColor.zCoord , (float) Math.min(0.9,multiplier));
 			SkyBillboard.drawFacing(buffer,x *.9F,y *.9F,z *.9F,sunSize*32);
 		}
-		if(sun.dysonCloud != null)sun.dysonCloud.draw(0,0, i1,0,90,i1/500F,1.2F,(System.currentTimeMillis() % 36000) / 100F);
+		DysonCloud cloud = sun.dysonCloud;
+		if (cloud != null) cloud.draw(0, 0, i1, 0, 90, i1 / 500F, 1.2F,
+				(System.currentTimeMillis() % 36000) / 100F);
 
 		GL11.glPopMatrix();
 		GL11.glPushMatrix();

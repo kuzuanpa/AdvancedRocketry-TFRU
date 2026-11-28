@@ -364,8 +364,8 @@ public class SimUniverse {
 		 * distance units out - the bundled Sol does exactly that with Mercury - and at that spacing the default
 		 * spheres would engulf each other, making which body a pilot reached a matter of rounding.
 		 *
-		 * The sky draws bodies at their capture radius rather than their physical one, so a big target looks like
-		 * one; see RenderPlanetarySky.
+		 * This only sizes the arrival target. The sky uses the physical radius so these travel constraints do
+		 * not limit the apparent size chosen through the XML.
 		 */
 		void resolveCaptureRadii() {
 			captureRadius = fitCaptureRadius();
@@ -416,8 +416,8 @@ public class SimUniverse {
 		}
 
 		/**
-		 * Physical size, in blocks.  Only meaningful relative to other bodies - the sky draws to
-		 * {@link #getCaptureRadius()} instead, so that what a pilot aims at is what they see.
+		 * Physical radius in blocks, derived from XML mass/size. Used for sky rendering independently of the
+		 * fitted arrival target returned by {@link #getCaptureRadius()}.
 		 */
 		public double getRadius() {
 			return config.getRadius();

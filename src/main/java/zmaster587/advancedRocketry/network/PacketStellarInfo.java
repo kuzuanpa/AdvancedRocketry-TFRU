@@ -26,11 +26,11 @@ public class PacketStellarInfo extends BasePacket {
 
 	@Override
 	public void write(@NotNull ByteBuf out) {
-		NBTTagCompound nbt = new NBTTagCompound();
 		out.writeInt(starId);
 		out.writeBoolean(star == null);
+		if (star == null) return;
 
-
+		NBTTagCompound nbt = new NBTTagCompound();
 		star.writeToNBT(nbt);
 
 		PacketBuffer packetBuffer = new PacketBuffer(out);
@@ -51,9 +51,7 @@ public class PacketStellarInfo extends BasePacket {
 		starId = in.readInt();
 
 		if(in.readBoolean()) {
-			if(DimensionManager.getInstance().isDimensionCreated(starId)) {
-				DimensionManager.getInstance().removeStar(starId);
-			}
+			DimensionManager.getInstance().removeStar(starId);
 		}
 		else {
 			//TODO: error handling

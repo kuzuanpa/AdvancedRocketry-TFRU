@@ -1,14 +1,11 @@
 package zmaster587.advancedRocketry.api.stations;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.Tessellator;
+import cpw.mods.fml.relauncher.Side;
+import cpw.mods.fml.relauncher.SideOnly;
 import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.util.ResourceLocation;
-import org.lwjgl.opengl.GL11;
-import zmaster587.advancedRocketry.AdvancedRocketry;
-import zmaster587.advancedRocketry.client.render.planet.RenderPlanetarySky;
+import zmaster587.advancedRocketry.client.render.planet.DysonSkyRenderer;
 
-import static org.lwjgl.opengl.GL11.GL_CULL_FACE;
+import java.util.Arrays;
 
 public class DysonSphere implements IDysonSphere{
     public final static boolean T=true;
@@ -110,152 +107,133 @@ public class DysonSphere implements IDysonSphere{
                     {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4,  4, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
             }                
     };
-    public static byte getMinimumDysonSphereNodeLevel(byte size,int nodeX,int nodeY){return minimumDysonSphereNodeLevel[size][nodeY][nodeX];}
-    public NBTTagCompound writeToNBT(){
+    public static final int NODE_TYPE_COUNT = 6;
+    private static final int GRID_VERSION = 1;
+
+    public static boolean isValidSize(int size) {
+        return size >= 0 && size < lengthXFromSize.length;
+    }
+
+    public static int gridIndex(int size, int x, int y) {
+        return y * lengthXFromSize[size] + x;
+    }
+
+    public static byte getMinimumDysonSphereNodeLevel(byte size, int x, int y) {
+        if (!isValidSize(size) || x < 0 || y < 0 || x >= lengthXFromSize[size] || y >= lengthYFromSize[size]) return -1;
+        return minimumDysonSphereNodeLevel[size][y][x];
+    }
+
+    public static boolean isValidBlueprint(byte size, int x, int y, int level, int type) {
+        int minimum = getMinimumDysonSphereNodeLevel(size, x, y);
+        return minimum > 0 && level >= minimum && level <= 6 && type >= 0 && type < NODE_TYPE_COUNT;
+    }
+
+    public NBTTagCompound writeToNBT() {
         NBTTagCompound nbt = new NBTTagCompound();
-        nbt.setInteger("size",size);
-        int lengthX = lengthXFromSize[size];
-        int lengthY = lengthYFromSize[size];
-        int[] nodesBuildingProgressNBT = new int[lengthX*lengthY];
-        byte[] nodesLevelNBT = new byte[lengthX*lengthY];
-        byte[] nodesTypeNBT = new byte[lengthX*lengthY];
-        for (byte y = 0; y < lengthY; y++)for (byte x = 0; x < lengthX; x++)  {
-             nodesBuildingProgressNBT[y * lengthY + x] = nodesBuildingProgress[y][x] ;
-             nodesLevelNBT[y * lengthY + x] = nodesLevel[y][x] ;
-             nodesTypeNBT[y * lengthY + x] = nodesType[y][x] ;
+        nbt.setInteger("gridVersion", GRID_VERSION);
+        nbt.setInteger("size", size);
+        int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
+        int[] progress = new int[lengthX * lengthY];
+        byte[] levels = new byte[progress.length], types = new byte[progress.length];
+        for (int y = 0; y < lengthY; y++) {
+            int offset = gridIndex(size, 0, y);
+            System.arraycopy(nodesBuildingProgress[y], 0, progress, offset, lengthX);
+            System.arraycopy(nodesLevel[y], 0, levels, offset, lengthX);
+            System.arraycopy(nodesType[y], 0, types, offset, lengthX);
         }
-        nbt.setIntArray("nodesBuildingProgress",nodesBuildingProgressNBT);
-        nbt.setByteArray("nodesLevel",nodesLevelNBT);
-        nbt.setByteArray("nodesType",nodesTypeNBT);
+        nbt.setIntArray("nodesBuildingProgress", progress);
+        nbt.setByteArray("nodesLevel", levels);
+        nbt.setByteArray("nodesType", types);
         return nbt;
     }
 
-    public DysonSphere readFromNBT(NBTTagCompound nbt){
-        try {
-            byte size = nbt.getByte("size");
-            this.size=size;
-            int lengthX = lengthXFromSize[size];
-            int lengthY = lengthYFromSize[size];
-            int[][] nodesBuildingProgress = new int[lengthY][lengthX];
-            byte[][] nodesLevel = new byte[lengthY][lengthX];
-            byte[][] nodesType = new byte[lengthY][lengthX];
-            int[] progressNBTArray = nbt.getIntArray("nodesBuildingProgress");
-            byte[] LevelNBTArray = nbt.getByteArray("nodesLevel");
-            byte[] typeNBTArray = nbt.getByteArray("nodesType");
-            for (byte y = 0; y < lengthY; y++) for (byte x = 0; x < lengthX; x++) {
-                nodesBuildingProgress[y][x] = progressNBTArray[y * lengthY + x];
-                nodesLevel[y][x] = LevelNBTArray[y * lengthY + x];
-                nodesType[y][x] = typeNBTArray[y * lengthY + x];
-            }
-            this.nodesBuildingProgress = nodesBuildingProgress;
-            this.nodesLevel = nodesLevel;
-            this.nodesType = nodesType;
-        }catch (Exception e){
-            AdvancedRocketry.logger.error(e);
-            return null;
-        }
+    public DysonSphere readFromNBT(NBTTagCompound nbt) {
+        if (!nbt.hasKey("size", 99)) return null;
+        int size = nbt.getInteger("size");
+        if (!isValidSize(size)) return null;
 
+        boolean legacy = !nbt.hasKey("gridVersion");
+        if (!legacy && nbt.getInteger("gridVersion") != GRID_VERSION) return null;
+        int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
+        int cells = lengthX * lengthY;
+        int[] progress = nbt.getIntArray("nodesBuildingProgress");
+        byte[] levels = nbt.getByteArray("nodesLevel"), types = nbt.getByteArray("nodesType");
+        if (!legacy && (progress.length != cells || levels.length != cells || types.length != cells)) return null;
+
+        int[] lastWriter = legacy ? legacyLastWriters(size) : null;
+        init((byte) size);
+        for (int y = 0; y < lengthY; y++) for (int x = 0; x < lengthX; x++) {
+            int target = gridIndex(size, x, y);
+            int source = legacy ? y * lengthY + x : target;
+            if (legacy && (lastWriter[source] != target || source >= levels.length || source >= types.length)) continue;
+            if (isValidBlueprint(this.size, x, y, levels[source], types[source])) {
+                updateNode(x, y, levels[source], types[source], legacy ? 0 : Math.max(0, progress[source]));
+            }
+        }
         return this;
     }
+
+    private static int[] legacyLastWriters(int size) {
+        int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
+        int[] writers = new int[lengthX * lengthY];
+        Arrays.fill(writers, -1);
+        // The original writer visited every coordinate, including invalid cells.
+        for (int y = 0; y < lengthY; y++) for (int x = 0; x < lengthX; x++) {
+            writers[y * lengthY + x] = gridIndex(size, x, y);
+        }
+        return writers;
+    }
+
     public int[][] nodesBuildingProgress;
     public byte[][] nodesLevel;
     public byte[][] nodesType;
-    public byte size=-1;
-    public DysonSphere(){
-    }
-    public DysonSphere(byte size){
-        this.init(size);
-    }
-    public static int getDisplayNodeX(byte size,int nodeX,int nodeY){
-        int minusCount=0;
-        for (int i = 0; i < lengthXFromSize[size]; i++) {
-            if(DysonSphere.minimumDysonSphereNodeLevel[size][nodeY][i]<0)minusCount++;
-            if(DysonSphere.minimumDysonSphereNodeLevel[size][nodeY][i]>0)break;
-        }
-        return nodeX-minusCount;
+    public byte size = -1;
+
+    public DysonSphere() {}
+
+    public DysonSphere(byte size) {init(size);}
+
+    public static int getDisplayNodeX(byte size, int x, int y) {
+        if (getMinimumDysonSphereNodeLevel(size, x, y) < 1) return -1;
+        int index = 0;
+        for (int col = 0; col < x; col++) if (getMinimumDysonSphereNodeLevel(size, col, y) > 0) index++;
+        return index;
     }
 
-    public static int getValidNodesInARow(byte size,int Y){
-        int num=0;
-        for (int i = 0; i < lengthXFromSize[size]; i++) {
-            if(DysonSphere.minimumDysonSphereNodeLevel[size][Y][i]>0)num++;
-        }
-        return num;
+    public static int getValidNodesInARow(byte size, int y) {
+        int count = 0;
+        for (int x = 0; x < lengthXFromSize[size]; x++) if (minimumDysonSphereNodeLevel[size][y][x] > 0) count++;
+        return count;
     }
 
-    public void updateNode(int nodeX,int nodeY,int nodeLevel,int nodeType,int buildingProcess){
-        this.nodesLevel[nodeY][nodeX]= (byte) nodeLevel;
-        this.nodesType[nodeY][nodeX]= (byte) nodeType;
-        this.nodesBuildingProgress[nodeY][nodeX]= (byte) buildingProcess;
-    }
-    public void updateNodeLevel(int nodeX,int nodeY,int nodeLevel){
-        this.nodesLevel[nodeY][nodeX]= (byte) nodeLevel;
-    }
-    public void updateNodeType(int nodeX,int nodeY,int nodeType){
-        this.nodesType[nodeY][nodeX]= (byte) nodeType;
-    }
-    public void getNodeBuildingProgress(int nodeX,int nodeY,int buildingProcess){
-        this.nodesBuildingProgress[nodeY][nodeX]=buildingProcess;
+    public static float getNodeLongitude(byte size, int x, int y) {
+        return getDisplayNodeX(size, x, y) * 360f / getValidNodesInARow(size, y);
     }
 
-    public byte getNodeLevel(int nodeX,int nodeY){
-        return this.nodesLevel[nodeY][nodeX];
-    }
-    public byte getNodeType(int nodeX,int nodeY){
-        return this.nodesType[nodeY][nodeX];
-    }
-    public int getNodeBuildingProgress(int nodeX,int nodeY){
-        return this.nodesBuildingProgress[nodeY][nodeX];
+    public void updateNode(int x, int y, int level, int type, int progress) {
+        nodesLevel[y][x] = (byte) level;
+        nodesType[y][x] = (byte) type;
+        nodesBuildingProgress[y][x] = progress;
     }
 
-    static final ResourceLocation textureFront = new ResourceLocation("advancedrocketry:textures/env/dyson_sphere.png");
-    //The atlas holds four 32x32 node glyphs in a 2x2 grid starting at (32,0); we draw the first one
-    private static final int NODE_U = 32, NODE_V = 0, NODE_SIZE = 32;
-    public void draw(int x,int y,float distanceFromStarBase,int z,int offsetRotateZ,float scale,float distanceFromStarMultiplier,float rotate) {
-        GL11.glDisable(GL_CULL_FACE);
+    public void updateNodeLevel(int x, int y, int level) {nodesLevel[y][x] = (byte) level;}
+    public void updateNodeType(int x, int y, int type) {nodesType[y][x] = (byte) type;}
+    public void getNodeBuildingProgress(int x, int y, int progress) {nodesBuildingProgress[y][x] = progress;}
+    public byte getNodeLevel(int x, int y) {return nodesLevel[y][x];}
+    public byte getNodeType(int x, int y) {return nodesType[y][x];}
+    public int getNodeBuildingProgress(int x, int y) {return nodesBuildingProgress[y][x];}
 
-        for(int nodeY=0;nodeY<DysonSphere.lengthYFromSize[size];nodeY++)for(int nodeX=0;nodeX<DysonSphere.getValidNodesInARow(size, nodeY);nodeX++) {
-            GL11.glPushMatrix();
-            GL11.glTranslatef(x, y, z);
-            GL11.glRotatef(offsetRotateZ, 0, 0, 1);
-            GL11.glRotatef(-180-rotate, 0, 1, 0);
-            float angle=(360.0F / DysonSphere.getValidNodesInARow(size, nodeY)) * nodeX;
-            if(angle>360){
-                GL11.glPopMatrix();
-                continue;
-            }
-            GL11.glRotatef(angle, 0, 1, 0);
-            float f1=(distanceFromStarBase+distanceFromStarMultiplier*(size + 0.5F) * distanceFromStarBase/2F);
-            GL11.glTranslatef(0,(f1 *((float)(nodeY) / DysonSphere.lengthYFromSize[size]))-f1/2F, -f1*0.4F*(float) Math.sin(3.14F* (nodeY+0.5F)/ (DysonSphere.lengthYFromSize[size])));
-            GL11.glRotatef(90*((nodeY+1-DysonSphere.lengthYFromSize[size]/2F) / DysonSphere.lengthYFromSize[size]),1,0,0);
-            GL11.glScalef(scale,scale,1);
-            GL11.glTranslatef(-16, -16, -f1/2);
-            //if(drawNodesCoord)fontRendererObj.drawString(nodeX+","+nodeY, 2,3,0x44aaff);
-            Minecraft.getMinecraft().getTextureManager().bindTexture(textureFront);
-            RenderPlanetarySky.drawTextureRect(Tessellator.instance, 0, 0, 0, NODE_U, NODE_V, NODE_SIZE, NODE_SIZE);
-
-            GL11.glPopMatrix();
-
-        }
-        GL11.glEnable(GL_CULL_FACE);
-
+    @SideOnly(Side.CLIENT)
+    public void draw(int x, int y, float radius, int z, int tilt, float scale, float spacing, float rotation) {
+        DysonSkyRenderer.drawSphere(this, x, y, z, radius, tilt, scale, spacing, rotation, false);
     }
 
-    public DysonSphere init(byte size){
-        this.size=size;
-        int lengthX = lengthXFromSize[size];
-        int lengthY = lengthYFromSize[size];
-        int[][] nodesBuildingProgress = new int[lengthY][lengthX];
-        byte[][] nodesLevel = new byte[lengthY][lengthX];
-        byte[][] nodesType = new byte[lengthY][lengthX];
-        for (byte y = 0; y < lengthY; y++) for (byte x = 0; x < lengthX; x++) {
-            nodesBuildingProgress[y][x] = 0;
-            nodesLevel[y][x] = 0;
-            nodesType[y][x] = 0;
-        }
-        this.nodesBuildingProgress = nodesBuildingProgress;
-        this.nodesLevel = nodesLevel;
-        this.nodesType = nodesType;
+    public DysonSphere init(byte size) {
+        this.size = size;
+        int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
+        nodesBuildingProgress = new int[lengthY][lengthX];
+        nodesLevel = new byte[lengthY][lengthX];
+        nodesType = new byte[lengthY][lengthX];
         return this;
     }
 }

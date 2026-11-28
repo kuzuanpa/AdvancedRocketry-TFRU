@@ -32,13 +32,13 @@ public class StellarBody {
 	public final List<StellarBody> subStars;
 	float starSeperation;
 
-	public DysonSphere dysonSphere;
-	public DysonCloud dysonCloud = new DysonCloud();
+	public volatile DysonSphere dysonSphere;
+	public volatile DysonCloud dysonCloud;
 
 	public StellarBody() {
 		planets = new HashMap<>();
 		size = 1f;
-		subStars = new LinkedList<>();
+		subStars = new java.util.concurrent.CopyOnWriteArrayList<>();
 		starSeperation = 5f;
 	}
 
@@ -248,8 +248,12 @@ public class StellarBody {
 		nbt.setFloat("size", size);
 		nbt.setFloat("mass", mass);
 		nbt.setFloat("seperation", starSeperation);
-		try{if(this.dysonSphere!=null)nbt.setTag("dysonSphere", this.dysonSphere.writeToNBT());}catch (Exception e){e.printStackTrace();}
-		try{if(this.dysonCloud!=null)nbt.setTag("dysonCloud", this.dysonCloud.writeToNBT());}catch (Exception e){e.printStackTrace();}
+		DysonSphere sphere = dysonSphere;
+		DysonCloud cloud = dysonCloud;
+		if (sphere == null) nbt.removeTag("dysonSphere");
+		else nbt.setTag("dysonSphere", sphere.writeToNBT());
+		if (cloud == null) nbt.removeTag("dysonCloud");
+		else nbt.setTag("dysonCloud", cloud.writeToNBT());
 
 		NBTTagList list = new NBTTagList();
 		
@@ -270,8 +274,10 @@ public class StellarBody {
 		posX = nbt.getInteger("posX");
 		posY = nbt.getInteger("posY");
 		posZ = nbt.getInteger("posZ");
-		try{if(nbt.hasKey("dysonSphere"))dysonSphere=new DysonSphere().readFromNBT(nbt.getCompoundTag("dysonSphere"));}catch (Exception e){e.printStackTrace();}
-		try{if(nbt.hasKey("dysonCloud"))dysonCloud=new DysonCloud().readFromNBT(nbt.getCompoundTag("dysonCloud"));}catch (Exception e){e.printStackTrace();}
+		dysonSphere = nbt.hasKey("dysonSphere", NBT.TAG_COMPOUND)
+				? new DysonSphere().readFromNBT(nbt.getCompoundTag("dysonSphere")) : null;
+		dysonCloud = nbt.hasKey("dysonCloud", NBT.TAG_COMPOUND)
+				? new DysonCloud().readFromNBT(nbt.getCompoundTag("dysonCloud")) : null;
 		if(nbt.hasKey("size"))
 			size = nbt.getFloat("size");
 
