@@ -1,8 +1,6 @@
 package zmaster587.advancedRocketry.client.render.planet;
 
 import net.minecraft.client.Minecraft;
-import zmaster587.advancedRocketry.api.stations.DysonCloud;
-import zmaster587.advancedRocketry.api.stations.DysonSphere;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.client.renderer.OpenGlHelper;
@@ -18,12 +16,16 @@ import net.minecraftforge.client.model.IModelCustom;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import zmaster587.advancedRocketry.api.Configuration;
 import zmaster587.advancedRocketry.api.IPlanetaryProvider;
 import zmaster587.advancedRocketry.api.dimension.solar.StellarBody;
+import zmaster587.advancedRocketry.api.stations.DysonCloud;
+import zmaster587.advancedRocketry.api.stations.DysonSphere;
 import zmaster587.advancedRocketry.dimension.DimensionManager;
 import zmaster587.advancedRocketry.dimension.DimensionProperties;
+import zmaster587.advancedRocketry.dimension.sim.SimScale;
 import zmaster587.advancedRocketry.dimension.sim.SimUniverse;
 import zmaster587.advancedRocketry.event.RocketEventHandler;
 import zmaster587.advancedRocketry.inventory.TextureResources;
@@ -32,6 +34,7 @@ import zmaster587.advancedRocketry.stations.SpaceObjectManager;
 import zmaster587.advancedRocketry.util.AstronomicalBodyHelper;
 import zmaster587.libVulpes.util.Vector3F;
 
+import java.nio.DoubleBuffer;
 import java.util.*;
 
 public class RenderPlanetarySky extends IRenderHandler {
@@ -50,7 +53,10 @@ public class RenderPlanetarySky extends IRenderHandler {
 	private final List<SimUniverse.SimBody> sortedBodies = new ArrayList<>();
 	private final SkyProjection skyProjection = new SkyProjection();
 
-	private static final double STAR_MODEL_SCALE = 4.0D;
+	private final DoubleBuffer cloudClipPlane = BufferUtils.createDoubleBuffer(4);
+
+	/** The orbit of the sail belt in photosphere radii, including the halo's outer edge. */
+	private static final float SAIL_ORBIT_RADIUS = 2.6F;
 	/** Selects the star representation by angular size, without changing its size or visibility. */
 	private static final double STAR_MODEL_MIN_APPARENT_SHARE = 0.0005D;
 
@@ -205,7 +211,7 @@ public class RenderPlanetarySky extends IRenderHandler {
 
 		//TODO: properly handle this
 		float atmosphere;
-		int solarOrbitalDistance, planetOrbitalDistance = 0;
+		int planetOrbitalDistance = 0;
 		double myPhi = 0, myTheta = 0, myPrevOrbitalTheta = 0, myRotationalPhi = 0;
 		boolean hasAtmosphere = false, isMoon;
 		float[] parentAtmColor = new float[]{1f,1f,1f};
@@ -251,8 +257,6 @@ public class RenderPlanetarySky extends IRenderHandler {
 				for (Integer i : properties.getChildPlanets()) {
 					children.add(DimensionManager.getInstance().getDimensionProperties(i));
 				}
-
-				solarOrbitalDistance = properties.getSolarOrbitalDistance();
 
 				isMoon = properties.isMoon();
 				if (isMoon) {
@@ -303,8 +307,6 @@ public class RenderPlanetarySky extends IRenderHandler {
 					children.add(DimensionManager.getInstance().getDimensionProperties(i));
 				}
 
-				solarOrbitalDistance = properties.getSolarOrbitalDistance();
-
 				isMoon = properties.isMoon();
 				if (isMoon) {
 					parentProperties = properties.getParentProperties();
@@ -333,7 +335,6 @@ public class RenderPlanetarySky extends IRenderHandler {
 				isMoon = false;
 				hasAtmosphere = DimensionManager.overworldProperties.hasAtmosphere();
 				atmosphere = DimensionManager.overworldProperties.getAtmosphereDensityAtHeight(mc.renderViewEntity.posY);
-				solarOrbitalDistance = DimensionManager.overworldProperties.orbitalDist;
 				primaryStar = DimensionManager.overworldProperties.getStar();
 				sunColor = Vec3.createVectorHelper(1, 1, 1);
 				properties = DimensionManager.overworldProperties;
@@ -499,48 +500,21 @@ public class RenderPlanetarySky extends IRenderHandler {
 					//The body we are standing on
 					if(dist <= 0.1) continue;
 
-					//Nearby bodies stay lit even in full daylight; distant ones fade with the star field
-					float stellarBright = (float) Math.max(starBrightness, 1F - dist/500F);
-					if(stellarBright < 0.01F) continue;
-
-					// Use the XML-derived radius and actual camera-relative position. Apparent size is
-					// controlled by the configured mass/size and layout, not an angular cap or landing range.
-					double renderSize = body.getRadius();
-
-					GL11.glColor4f(1.0F, 1.0F, 1.0F, stellarBright);
-
-					if(body.isStar()) {
-						StellarBody stellar = DimensionManager.getInstance().getStar(body.getConfig().getStarId());
-						if(stellar == null) continue;
-
-						float[] colorArray = stellar.getColor();
-						Vec3 stellarColor = Vec3.createVectorHelper(colorArray[0], colorArray[1], colorArray[2]);
-
-						if(renderSize / dist > STAR_MODEL_MIN_APPARENT_SHARE) {
-							// Star/Dyson rendering changes blending, culling and depth writes. Restore the
-							// transparent sky pass before drawing the next body.
-							GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_COLOR_BUFFER_BIT
-									| GL11.GL_CURRENT_BIT | GL11.GL_POLYGON_BIT);
-							try {
-								drawStar(tessellator, (float)dx, (float)dy, (float)dz, solarOrbitalDistance, (float)(renderSize / STAR_MODEL_SCALE), stellarColor, partialTicks, properties, stellar, stellarBright);
-							} finally {
-								GL11.glPopAttrib();
-							}
-						} else {
-							//Too small for the model to be worth it - a coloured speck reads the same
-							GL11.glColor4f((float) Math.min(1.0F, stellarColor.xCoord*1.2F), (float)Math.min(1.0F, stellarColor.yCoord*1.2F), (float)Math.min(1.0F, stellarColor.zCoord*1.2F), stellarBright);
-							mc.renderEngine.bindTexture(TextureResources.locationSunLODFar);
-							SkyBillboard.drawFacing(tessellator, dx, dy, dz, renderSize);
-						}
-					}
-					else {
-						//getPropertiesId, not getLandingDimId: a gas giant has an icon to draw even though there is
-						//nowhere on it to land
+					// Nearby bodies stay lit in daylight; the local sun is also visible from wide orbits.
+					float brightness = (float) Math.max(starBrightness, 1F - dist / 500F);
+					if (body.isStar()) {
+						StellarBody star = DimensionManager.getInstance().getStar(body.getConfig().getStarId());
+						if (star == null) continue;
+						if (star == primaryStar) brightness = Math.max(brightness, 1F - world.getRainStrength(partialTicks));
+						if (brightness >= 0.01F) drawStar(tessellator, dx, dy, dz, dist, star, brightness);
+					} else if (brightness >= 0.01F) {
+						// Gas giants have an icon even though they have no landing dimension.
 						int dimId = body.getConfig().getPropertiesId();
-						if(dimId == SimUniverse.NO_DIMENSION) continue;
+						if (dimId == SimUniverse.NO_DIMENSION) continue;
 
+						GL11.glColor4f(1F, 1F, 1F, brightness);
 						mc.renderEngine.bindTexture(DimensionManager.getInstance().getDimensionProperties(dimId).getPlanetIcon());
-						SkyBillboard.drawFacing(tessellator, dx, dy, dz, renderSize);
+						SkyBillboard.drawFacing(tessellator, dx, dy, dz, body.getRadius());
 					}
 				}
 			} finally {
@@ -648,57 +622,75 @@ public class RenderPlanetarySky extends IRenderHandler {
 
 		RocketEventHandler.onPostWorldRender(partialTicks);
 	}
-	protected void drawStar(Tessellator buffer, float x, float y, float z, int solarOrbitalDistance, float sunSize, Vec3 sunColor, float partialTicks, DimensionProperties properties, @Nullable StellarBody sun, float multiplier) {
-		if(sun == null)return;
-		GL11.glPushMatrix();
-		GL11.glTranslated(x,y,z);
-		GL11.glEnable(GL11.GL_BLEND);
+	static double photosphereRadius(StellarBody star) {
+		return SimScale.toBlock(4000.0D * AstronomicalBodyHelper.getStellarRadiusAU(star));
+	}
 
-		float f10 = sunSize*15f;
-		float i1= f10 * 0.6F;
-		DysonSphere sphere = sun.dysonSphere;
-		if (sphere != null) sphere.draw(0, 0, i1, 0, 90, i1 / 500F, 0.8F,
-				(System.currentTimeMillis() % 36000) / 100F / (sphere.size + 1));
+	void drawStar(Tessellator buffer, double x, double y, double z, double distance, StellarBody star, float brightness) {
+		float radius = (float) photosphereRadius(star);
+		if (!(radius > 0F)) return;
 
-		//Set sun color
-		GL11.glColor4f((float)sunColor.xCoord, (float)sunColor.yCoord , (float)sunColor.zCoord , multiplier);
-		GL11.glColor4f((float) Math.min(1.0F, sunColor.xCoord*1.2F), (float)Math.min(1.0F, sunColor.yCoord*1.2F) , (float)Math.min(1.0F, sunColor.zCoord*1.2F) , (float) Math.min(0.9,multiplier));
-		GL11.glDepthMask(false);
-		boolean enable3DSun = true;
-		if(enable3DSun) {
+		float[] color = star.getColor();
+		float red = Math.min(1F, color[0] * 1.2F);
+		float green = Math.min(1F, color[1] * 1.2F);
+		float blue = Math.min(1F, color[2] * 1.2F);
+		boolean drawModel = radius / distance > STAR_MODEL_MIN_APPARENT_SHARE;
+
+		float rotation = (System.currentTimeMillis() % 36000) / 100F;
+		DysonCloud cloud = star.dysonCloud;
+		boolean hasSails = cloud != null && cloud.count > 0;
+		if (hasSails) drawCloudHalf(cloud, x, y, z, distance, radius, rotation, 1);
+
+		DysonSphere sphere = star.dysonSphere;
+		if (sphere != null) {
 			GL11.glPushMatrix();
-			mc.getTextureManager().bindTexture(sunTexture);
-			GL11.glRotated(90, 0, 0, 1);
-
-			GL11.glRotated(-(System.currentTimeMillis() % 360000) / 1000F, 0, 1, 0);
-			GL11.glScalef(f10 * 0.3F, f10 * 0.3F, f10 * 0.3F);
-			GL11.glCallList(sunList);
-
+			GL11.glTranslated(x, y, z);
+			sphere.draw(0, 0, radius, 0, 90, radius / 500F, 0.8F, rotation / (sphere.size + 1));
 			GL11.glPopMatrix();
 		}
-		else {
-			mc.renderEngine.bindTexture(TextureResources.locationSunNew);
-			//Set sun color and distance
-			GL11.glColor4f((float)sunColor.xCoord, (float)sunColor.yCoord , (float)sunColor.zCoord , (float) Math.min(0.9,multiplier));
-			SkyBillboard.drawFacing(buffer,x *.9F,y *.9F,z *.9F,sunSize*32);
+
+		GL11.glColor4f(red, green, blue, brightness);
+		if (drawModel) {
+			GL11.glPushMatrix();
+			GL11.glTranslated(x, y, z);
+			mc.getTextureManager().bindTexture(sunTexture);
+			GL11.glRotated(90, 0, 0, 1);
+			GL11.glRotated(-(System.currentTimeMillis() % 360000) / 1000F, 0, 1, 0);
+			GL11.glScalef(radius, radius, radius);
+			GL11.glCallList(sunList);
+			GL11.glPopMatrix();
+		} else {
+			mc.renderEngine.bindTexture(TextureResources.locationSunLODFar);
+			SkyBillboard.drawFacing(buffer, x, y, z, radius);
 		}
-		DysonCloud cloud = sun.dysonCloud;
-		if (cloud != null) cloud.draw(0, 0, i1, 0, 90, i1 / 500F, 1.2F,
-				(System.currentTimeMillis() % 36000) / 100F);
 
-		GL11.glPopMatrix();
+		if (drawModel) {
+			// The glow covers the photosphere texture and softens its silhouette.
+			GL11.glColor4f(red, green, blue, Math.min(1F, brightness * 1.2F));
+			mc.getTextureManager().bindTexture(TextureResources.locationStarLight);
+			SkyBillboard.drawFacing(buffer, x, y, z, radius * 1.8D);
+		}
+
+		if (hasSails) drawCloudHalf(cloud, x, y, z, distance, radius, rotation, -1);
+	}
+
+	private void drawCloudHalf(DysonCloud cloud, double x, double y, double z, double distance,
+	                           float radius, float rotation, int hemisphere) {
+		GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_TRANSFORM_BIT);
 		GL11.glPushMatrix();
-		GL11.glColor4f((float) Math.min(1.0F, sunColor.xCoord*1.2F), (float)Math.min(1.0F, sunColor.yCoord*1.2F) , (float)Math.min(1.0F, sunColor.zCoord*1.2F) , (float) (multiplier* 1.2F));
-
-		mc.getTextureManager().bindTexture(TextureResources.locationStarLight);
-		SkyBillboard.drawFacing(buffer,x *.9F,y *.9F,z *.9F,sunSize*8);
-
-		GL11.glDepthMask(true);
-
-
-
-		GL11.glPopMatrix();
-
+		try {
+			GL11.glTranslated(x, y, z);
+			// The plane passes through the star and is perpendicular to the line of sight. Keep the rear
+			// hemisphere for the pass before the photosphere, then paint the nearer sails over the surface.
+			double normalScale = hemisphere / distance;
+			cloudClipPlane.put(0, x * normalScale).put(1, y * normalScale).put(2, z * normalScale).put(3, 0D);
+			GL11.glClipPlane(GL11.GL_CLIP_PLANE0, cloudClipPlane);
+			GL11.glEnable(GL11.GL_CLIP_PLANE0);
+			DysonSkyRenderer.drawCloudAtOrbit(cloud, 0, 0, 0, radius * SAIL_ORBIT_RADIUS, 90, rotation, false);
+		} finally {
+			GL11.glPopMatrix();
+			GL11.glPopAttrib();
+		}
 	}
 
 	protected void drawExtra(Tessellator buffer, DimensionProperties properties, float alphaMultiplier, Vec3 sunColor){

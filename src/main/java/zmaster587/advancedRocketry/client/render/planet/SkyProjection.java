@@ -15,7 +15,6 @@ final class SkyProjection {
 		previousMatrixMode = GL11.glGetInteger(GL11.GL_MATRIX_MODE);
 		GL11.glMatrixMode(GL11.GL_PROJECTION);
 		GL11.glPushMatrix();
-		projection.clear();
 		GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, projection);
 		makeInfinite(projection);
 		GL11.glLoadMatrix(projection);

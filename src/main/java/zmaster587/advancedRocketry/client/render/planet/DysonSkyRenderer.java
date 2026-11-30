@@ -160,6 +160,11 @@ public final class DysonSkyRenderer {
 
     public static void drawCloud(DysonCloud cloud, int x, int y, int z, float radius, int tilt,
                                  float spacing, float rotation, boolean preview) {
+        drawCloudAtOrbit(cloud, x, y, z, radius * (1.05f + spacing * 0.25f), tilt, rotation, preview);
+    }
+
+    static void drawCloudAtOrbit(DysonCloud cloud, int x, int y, int z, float orbit, int tilt,
+                                 float rotation, boolean preview) {
         int instances = cloudInstances(cloud.count);
         if (instances == 0) return;
         Map<DysonCloud, CloudList> lists = preview ? INSTANCE.previewLists : INSTANCE.skyLists;
@@ -177,13 +182,19 @@ public final class DysonSkyRenderer {
         glRotatef(tilt, 0, 0, 1);
         glRotatef(cloud.pitch, 1, 0, 0);
         glRotatef(cloud.yaw + rotation * 0.12f, 0, 1, 0);
-        float orbit = radius * (1.05f + spacing * 0.25f);
         glScalef(orbit, orbit, orbit);
         glDisable(GL_TEXTURE_2D);
+        glDisable(GL_LIGHTING);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glPointSize(preview ? 2f : 1f);
-        glColor4f(0.99f, 0.84f, 0.58f, 0.7f);
+        if (!preview) {
+            // A dark edge keeps the solar sails readable against both the halo and a lit atmosphere.
+            glPointSize(4f);
+            glColor4f(0.16f, 0.10f, 0.06f, 0.65f);
+            glCallList(list.id);
+        }
+        glPointSize(2f);
+        glColor4f(0.99f, 0.84f, 0.58f, preview ? 0.7f : 0.95f);
         glCallList(list.id);
         glPopMatrix();
         glPopAttrib();

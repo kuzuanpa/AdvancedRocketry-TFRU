@@ -5,6 +5,11 @@ import zmaster587.advancedRocketry.AdvancedRocketry;
 import zmaster587.advancedRocketry.api.dimension.solar.StellarBody;
 
 public class AstronomicalBodyHelper {
+
+	/** One AU is approximately 215 solar radii. Stellar sizes are measured in solar radii. */
+	public static float getStellarRadiusAU(@NotNull StellarBody star) {
+		return star.getSize() / 215f;
+	}
 	
 	public static float getBodySizeMultiplier(float orbitalDistance) {
 		//Returns size multiplier relative to Earth standard (1AU = 100 Distance)
@@ -32,7 +37,7 @@ public class AstronomicalBodyHelper {
 	}
 	public static int getAverageTemperature(@NotNull StellarBody star, int orbitalDistance, int atmPressure) {
 		int starSurfaceTemperature = 58 * star.getTemperature();
-		float starRadius = star.getSize()/215f;
+		float starRadius = getStellarRadiusAU(star);
 		//Gives output in AU
 		float planetaryOrbitalRadius = orbitalDistance/100f;
 		//Albedo is 0.3f hardcoded because of inability to easily calculate
