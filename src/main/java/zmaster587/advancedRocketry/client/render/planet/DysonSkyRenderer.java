@@ -21,6 +21,9 @@ import static org.lwjgl.opengl.GL11.*;
 @SideOnly(Side.CLIENT)
 public final class DysonSkyRenderer {
     private static final DysonSkyRenderer INSTANCE = new DysonSkyRenderer();
+    private static final long SPHERE_PERIOD_MS = 36_000L;
+    private static final long CLOUD_PERIOD_MS = 300_000L;
+    private static final double SAIL_GLINT_APPARENT_SHARE = 0.018D;
     private static final int[] NODE_COLORS = {0xF4D88A, 0x8EDAFF, 0xFFB582, 0xA4EDF1, 0xB7E796, 0xD2B3FF};
 
     // Sky and console have separate lists even when they show the same star.
@@ -60,21 +63,33 @@ public final class DysonSkyRenderer {
         while (iterator.hasNext()) {
             CloudList list = iterator.next();
             if (list.lastFrame == frame) continue;
-            glDeleteLists(list.id, 1);
+            glDeleteLists(list.id, 2);
             iterator.remove();
         }
     }
 
     private void clear() {
-        for (CloudList list : skyLists.values()) glDeleteLists(list.id, 1);
-        for (CloudList list : previewLists.values()) glDeleteLists(list.id, 1);
+        for (CloudList list : skyLists.values()) glDeleteLists(list.id, 2);
+        for (CloudList list : previewLists.values()) glDeleteLists(list.id, 2);
         skyLists.clear();
         previewLists.clear();
     }
 
     public static void releasePreview(DysonCloud cloud) {
         CloudList list = INSTANCE.previewLists.remove(cloud);
-        if (list != null) glDeleteLists(list.id, 1);
+        if (list != null) glDeleteLists(list.id, 2);
+    }
+
+    public static float sphereRotation(long timeMillis, int size) {
+        return orbitRotation(timeMillis, SPHERE_PERIOD_MS * (size + 1));
+    }
+
+    public static float cloudRotation(long timeMillis) {
+        return orbitRotation(timeMillis, CLOUD_PERIOD_MS);
+    }
+
+    private static float orbitRotation(long timeMillis, long periodMillis) {
+        return (float) (Math.floorMod(timeMillis, periodMillis) * 360D / periodMillis);
     }
 
     private static float orbit(DysonSphere sphere, float radius, float spacing) {
@@ -104,11 +119,12 @@ public final class DysonSkyRenderer {
         glRotatef(tilt, 0, 0, 1);
         glDisable(GL_TEXTURE_2D);
         glDisable(GL_CULL_FACE);
+        glDisable(GL_LIGHTING);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glBegin(GL_TRIANGLES);
         for (int row = 0; row < DysonSphere.lengthYFromSize[sphere.size]; row++) {
             double latitude = latitude(sphere, row);
+            float latitudeDegrees = (float) Math.toDegrees(latitude);
             float nodeY = nodeScreenY(sphere, radius, spacing, row);
             float rowRadius = orbit * (float) Math.cos(latitude);
             for (int col = 0; col < DysonSphere.lengthXFromSize[sphere.size]; col++) {
@@ -118,7 +134,8 @@ public final class DysonSkyRenderer {
                 int progress = sphere.getNodeBuildingProgress(col, row);
                 if (progress == 0 && !preview) continue;
 
-                double angle = Math.toRadians(DysonSphere.getNodeLongitude(sphere.size, col, row) - rotation);
+                float longitude = DysonSphere.getNodeLongitude(sphere.size, col, row) - rotation;
+                double angle = Math.toRadians(longitude);
                 float nodeX = nodeScreenX(sphere, radius, spacing, col, row, rotation);
                 float nodeZ = rowRadius * (float) Math.cos(angle);
                 boolean complete = progress >= DysonSphere.eachNodeRequiredPart[sphere.size];
@@ -127,29 +144,41 @@ public final class DysonSkyRenderer {
                 int color = complete ? NODE_COLORS[type] : progress > 0 ? 0xF0A76B : NODE_COLORS[type];
                 glColor4f(((color >> 16) & 255) / 255f, ((color >> 8) & 255) / 255f, (color & 255) / 255f, alpha);
                 float arm = size * (0.75f + 0.25f * portion);
-                rectangle(nodeX, nodeY, nodeZ, arm, arm * 0.15f);
-                rectangle(nodeX, nodeY, nodeZ, arm * 0.15f, arm);
-                float core = arm * 0.42f;
-                for (int i = 0; i < 12; ++i) {
-                    double start = i * Math.PI / 6, end = (i + 1) * Math.PI / 6;
-                    glVertex3f(nodeX, nodeY, nodeZ + 0.001f);
-                    glVertex3d(nodeX + core * Math.cos(start), nodeY + core * Math.sin(start), nodeZ + 0.001f);
-                    glVertex3d(nodeX + core * Math.cos(end), nodeY + core * Math.sin(end), nodeZ + 0.001f);
-                }
+                glPushMatrix();
+                glTranslatef(nodeX, nodeY, nodeZ);
+                // Local east and north span the tangent plane at the grid point.
+                glRotatef(longitude, 0, 1, 0);
+                glRotatef(-latitudeDegrees, 1, 0, 0);
+                drawNode(arm);
+                glPopMatrix();
             }
         }
-        glEnd();
         glPopMatrix();
         glPopAttrib();
     }
 
-    private static void rectangle(float x, float y, float z, float w, float h) {
-        glVertex3f(x - w, y - h, z);
-        glVertex3f(x + w, y - h, z);
-        glVertex3f(x + w, y + h, z);
-        glVertex3f(x - w, y - h, z);
-        glVertex3f(x + w, y + h, z);
-        glVertex3f(x - w, y + h, z);
+    private static void drawNode(float arm) {
+        float beam = arm * 0.15f;
+        float core = arm * 0.42f;
+        glBegin(GL_TRIANGLES);
+        rectangle(-arm, -beam, arm, beam);
+        rectangle(-beam, -arm, beam, arm);
+        for (int i = 0; i < 12; ++i) {
+            double start = i * Math.PI / 6, end = (i + 1) * Math.PI / 6;
+            glVertex3f(0, 0, 0);
+            glVertex3d(core * Math.cos(start), core * Math.sin(start), 0);
+            glVertex3d(core * Math.cos(end), core * Math.sin(end), 0);
+        }
+        glEnd();
+    }
+
+    private static void rectangle(float left, float bottom, float right, float top) {
+        glVertex3f(left, bottom, 0);
+        glVertex3f(right, bottom, 0);
+        glVertex3f(right, top, 0);
+        glVertex3f(left, bottom, 0);
+        glVertex3f(right, top, 0);
+        glVertex3f(left, top, 0);
     }
 
     public static int cloudInstances(long count) {
@@ -160,17 +189,23 @@ public final class DysonSkyRenderer {
 
     public static void drawCloud(DysonCloud cloud, int x, int y, int z, float radius, int tilt,
                                  float spacing, float rotation, boolean preview) {
-        drawCloudAtOrbit(cloud, x, y, z, radius * (1.05f + spacing * 0.25f), tilt, rotation, preview);
+        drawCloudAtOrbit(cloud, x, y, z, radius * (1.05f + spacing * 0.25f), tilt, rotation, preview, 0F);
     }
 
-    static void drawCloudAtOrbit(DysonCloud cloud, int x, int y, int z, float orbit, int tilt,
-                                 float rotation, boolean preview) {
+    static void drawSkyCloud(DysonCloud cloud, float orbit, double distance, int tilt, float rotation) {
+        // At subpixel scales a fading glint keeps the belt readable without replacing nearby sail surfaces.
+        float glint = (float) Math.max(0D, 1D - orbit / distance / SAIL_GLINT_APPARENT_SHARE);
+        drawCloudAtOrbit(cloud, 0, 0, 0, orbit, tilt, rotation, false, glint);
+    }
+
+    private static void drawCloudAtOrbit(DysonCloud cloud, int x, int y, int z, float orbit, int tilt,
+                                        float rotation, boolean preview, float glint) {
         int instances = cloudInstances(cloud.count);
         if (instances == 0) return;
         Map<DysonCloud, CloudList> lists = preview ? INSTANCE.previewLists : INSTANCE.skyLists;
         CloudList list = lists.get(cloud);
         if (list == null || list.instances != instances) {
-            if (list != null) glDeleteLists(list.id, 1);
+            if (list != null) glDeleteLists(list.id, 2);
             list = new CloudList(instances);
             lists.put(cloud, list);
         }
@@ -181,21 +216,19 @@ public final class DysonSkyRenderer {
         glTranslatef(x, y, z);
         glRotatef(tilt, 0, 0, 1);
         glRotatef(cloud.pitch, 1, 0, 0);
-        glRotatef(cloud.yaw + rotation * 0.12f, 0, 1, 0);
+        glRotatef(cloud.yaw + rotation, 0, 1, 0);
         glScalef(orbit, orbit, orbit);
         glDisable(GL_TEXTURE_2D);
+        glDisable(GL_CULL_FACE);
         glDisable(GL_LIGHTING);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        if (!preview) {
-            // A dark edge keeps the solar sails readable against both the halo and a lit atmosphere.
-            glPointSize(4f);
-            glColor4f(0.16f, 0.10f, 0.06f, 0.65f);
-            glCallList(list.id);
-        }
-        glPointSize(2f);
-        glColor4f(0.99f, 0.84f, 0.58f, preview ? 0.7f : 0.95f);
         glCallList(list.id);
+        if (glint > 0F) {
+            glPointSize(2F);
+            glColor4f(0.99F, 0.84F, 0.58F, glint * 0.95F);
+            glCallList(list.id + 1);
+        }
         glPopMatrix();
         glPopAttrib();
     }
@@ -207,18 +240,49 @@ public final class DysonSkyRenderer {
 
         CloudList(int instances) {
             this.instances = instances;
-            id = glGenLists(1);
-            glNewList(id, GL_COMPILE);
-            glBegin(GL_POINTS);
+            id = glGenLists(2);
+            compile(id, false);
+            compile(id + 1, true);
+        }
+
+        private void compile(int list, boolean glints) {
+            glNewList(list, GL_COMPILE);
+            if (glints) glBegin(GL_POINTS);
+            // Both representations use the same positions. A density change only adds or removes a suffix.
             Random random = new Random(12345678L);
             for (int i = 0; i < instances; ++i) {
                 double angle = random.nextDouble() * Math.PI * 2;
                 double radius = 0.88 + random.nextDouble() * 0.24;
                 double height = (random.nextDouble() - 0.5) * 0.36;
-                glVertex3d(radius * Math.sin(angle), height, radius * Math.cos(angle));
+                double x = radius * Math.sin(angle);
+                double z = radius * Math.cos(angle);
+                if (glints) {
+                    glVertex3d(x, height, z);
+                } else {
+                    glPushMatrix();
+                    glTranslated(x, height, z);
+                    glRotated(Math.toDegrees(angle), 0, 1, 0);
+                    glRotated(-Math.toDegrees(Math.atan2(height, radius)), 1, 0, 0);
+                    drawSail();
+                    glPopMatrix();
+                }
             }
-            glEnd();
+            if (glints) glEnd();
             glEndList();
+        }
+
+        private static void drawSail() {
+            float halfWidth = 0.055F, halfHeight = 0.037F, frame = 0.008F;
+            float innerWidth = halfWidth - frame, innerHeight = halfHeight - frame;
+            glBegin(GL_TRIANGLES);
+            glColor4f(0.21F, 0.14F, 0.08F, 0.95F);
+            rectangle(-halfWidth, -halfHeight, halfWidth, -innerHeight);
+            rectangle(-halfWidth, innerHeight, halfWidth, halfHeight);
+            rectangle(-halfWidth, -innerHeight, -innerWidth, innerHeight);
+            rectangle(innerWidth, -innerHeight, halfWidth, innerHeight);
+            glColor4f(0.99F, 0.84F, 0.58F, 0.96F);
+            rectangle(-innerWidth, -innerHeight, innerWidth, innerHeight);
+            glEnd();
         }
     }
 }

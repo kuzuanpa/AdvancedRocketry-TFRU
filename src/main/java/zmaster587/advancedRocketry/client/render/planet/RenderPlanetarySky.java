@@ -53,7 +53,7 @@ public class RenderPlanetarySky extends IRenderHandler {
 	private final List<SimUniverse.SimBody> sortedBodies = new ArrayList<>();
 	private final SkyProjection skyProjection = new SkyProjection();
 
-	private final DoubleBuffer cloudClipPlane = BufferUtils.createDoubleBuffer(4);
+	private final DoubleBuffer orbitClipPlane = BufferUtils.createDoubleBuffer(4);
 
 	/** The orbit of the sail belt in photosphere radii, including the halo's outer edge. */
 	private static final float SAIL_ORBIT_RADIUS = 2.6F;
@@ -491,6 +491,7 @@ public class RenderPlanetarySky extends IRenderHandler {
 				Collections.sort(sortedBodies, (b1, b2) -> Double.compare(b2.distanceSqTo(viewpoint.x, viewpoint.y, viewpoint.z),
 							b1.distanceSqTo(viewpoint.x, viewpoint.y, viewpoint.z)));
 
+				long renderTime = System.currentTimeMillis();
 				for (SimUniverse.SimBody body : sortedBodies) {
 					double dx = body.x - viewpoint.x;
 					double dy = body.y - viewpoint.y;
@@ -506,7 +507,7 @@ public class RenderPlanetarySky extends IRenderHandler {
 						StellarBody star = DimensionManager.getInstance().getStar(body.getConfig().getStarId());
 						if (star == null) continue;
 						if (star == primaryStar) brightness = Math.max(brightness, 1F - world.getRainStrength(partialTicks));
-						if (brightness >= 0.01F) drawStar(tessellator, dx, dy, dz, dist, star, brightness);
+						if (brightness >= 0.01F) drawStar(tessellator, dx, dy, dz, dist, star, brightness, renderTime);
 					} else if (brightness >= 0.01F) {
 						// Gas giants have an icon even though they have no landing dimension.
 						int dimId = body.getConfig().getPropertiesId();
@@ -626,7 +627,8 @@ public class RenderPlanetarySky extends IRenderHandler {
 		return SimScale.toBlock(4000.0D * AstronomicalBodyHelper.getStellarRadiusAU(star));
 	}
 
-	void drawStar(Tessellator buffer, double x, double y, double z, double distance, StellarBody star, float brightness) {
+	void drawStar(Tessellator buffer, double x, double y, double z, double distance,
+	              StellarBody star, float brightness, long renderTime) {
 		float radius = (float) photosphereRadius(star);
 		if (!(radius > 0F)) return;
 
@@ -636,17 +638,13 @@ public class RenderPlanetarySky extends IRenderHandler {
 		float blue = Math.min(1F, color[2] * 1.2F);
 		boolean drawModel = radius / distance > STAR_MODEL_MIN_APPARENT_SHARE;
 
-		float rotation = (System.currentTimeMillis() % 36000) / 100F;
 		DysonCloud cloud = star.dysonCloud;
-		boolean hasSails = cloud != null && cloud.count > 0;
-		if (hasSails) drawCloudHalf(cloud, x, y, z, distance, radius, rotation, 1);
-
 		DysonSphere sphere = star.dysonSphere;
-		if (sphere != null) {
-			GL11.glPushMatrix();
-			GL11.glTranslated(x, y, z);
-			sphere.draw(0, 0, radius, 0, 90, radius / 500F, 0.8F, rotation / (sphere.size + 1));
-			GL11.glPopMatrix();
+		if (cloud != null && cloud.count <= 0) cloud = null;
+		float cloudRotation = DysonSkyRenderer.cloudRotation(renderTime);
+		float sphereRotation = sphere == null ? 0F : DysonSkyRenderer.sphereRotation(renderTime, sphere.size);
+		if (sphere != null || cloud != null) {
+			drawOrbitHalf(sphere, cloud, x, y, z, distance, radius, sphereRotation, cloudRotation, false);
 		}
 
 		GL11.glColor4f(red, green, blue, brightness);
@@ -655,7 +653,7 @@ public class RenderPlanetarySky extends IRenderHandler {
 			GL11.glTranslated(x, y, z);
 			mc.getTextureManager().bindTexture(sunTexture);
 			GL11.glRotated(90, 0, 0, 1);
-			GL11.glRotated(-(System.currentTimeMillis() % 360000) / 1000F, 0, 1, 0);
+			GL11.glRotated(-(renderTime % 360000) / 1000F, 0, 1, 0);
 			GL11.glScalef(radius, radius, radius);
 			GL11.glCallList(sunList);
 			GL11.glPopMatrix();
@@ -671,22 +669,25 @@ public class RenderPlanetarySky extends IRenderHandler {
 			SkyBillboard.drawFacing(buffer, x, y, z, radius * 1.8D);
 		}
 
-		if (hasSails) drawCloudHalf(cloud, x, y, z, distance, radius, rotation, -1);
+		if (sphere != null || cloud != null) {
+			drawOrbitHalf(sphere, cloud, x, y, z, distance, radius, sphereRotation, cloudRotation, true);
+		}
 	}
 
-	private void drawCloudHalf(DysonCloud cloud, double x, double y, double z, double distance,
-	                           float radius, float rotation, int hemisphere) {
+	private void drawOrbitHalf(DysonSphere sphere, DysonCloud cloud, double x, double y, double z, double distance,
+	                           float radius, float sphereRotation, float cloudRotation, boolean front) {
 		GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_TRANSFORM_BIT);
 		GL11.glPushMatrix();
 		try {
 			GL11.glTranslated(x, y, z);
-			// The plane passes through the star and is perpendicular to the line of sight. Keep the rear
-			// hemisphere for the pass before the photosphere, then paint the nearer sails over the surface.
-			double normalScale = hemisphere / distance;
-			cloudClipPlane.put(0, x * normalScale).put(1, y * normalScale).put(2, z * normalScale).put(3, 0D);
-			GL11.glClipPlane(GL11.GL_CLIP_PLANE0, cloudClipPlane);
+			// Cut both orbits through the star center, perpendicular to the line of sight.
+			double normalScale = (front ? -1D : 1D) / distance;
+			orbitClipPlane.put(0, x * normalScale).put(1, y * normalScale).put(2, z * normalScale).put(3, 0D);
+			GL11.glClipPlane(GL11.GL_CLIP_PLANE0, orbitClipPlane);
 			GL11.glEnable(GL11.GL_CLIP_PLANE0);
-			DysonSkyRenderer.drawCloudAtOrbit(cloud, 0, 0, 0, radius * SAIL_ORBIT_RADIUS, 90, rotation, false);
+			if (cloud != null && !front) DysonSkyRenderer.drawSkyCloud(cloud, radius * SAIL_ORBIT_RADIUS, distance, 90, cloudRotation);
+			if (sphere != null) sphere.draw(0, 0, radius, 0, 90, radius / 500F, 0.8F, sphereRotation);
+			if (cloud != null && front) DysonSkyRenderer.drawSkyCloud(cloud, radius * SAIL_ORBIT_RADIUS, distance, 90, cloudRotation);
 		} finally {
 			GL11.glPopMatrix();
 			GL11.glPopAttrib();
