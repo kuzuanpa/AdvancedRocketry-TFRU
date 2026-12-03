@@ -8,9 +8,16 @@ import cpw.mods.fml.relauncher.SideOnly;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.IReloadableResourceManager;
 import net.minecraft.world.World;
+import net.minecraft.util.ResourceLocation;
+import zmaster587.advancedRocketry.api.stations.DysonSphereGeometry;
 import zmaster587.advancedRocketry.api.stations.DysonCloud;
 import zmaster587.advancedRocketry.api.stations.DysonSphere;
 
+import java.nio.FloatBuffer;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import org.lwjgl.BufferUtils;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -24,7 +31,8 @@ public final class DysonSkyRenderer {
     private static final long SPHERE_PERIOD_MS = 36_000L;
     private static final long CLOUD_PERIOD_MS = 300_000L;
     private static final double SAIL_GLINT_APPARENT_SHARE = 0.018D;
-    private static final int[] NODE_COLORS = {0xF4D88A, 0x8EDAFF, 0xFFB582, 0xA4EDF1, 0xB7E796, 0xD2B3FF};
+
+    private static final ResourceLocation NODE_TEXTURE = new ResourceLocation("advancedrocketry", "textures/env/dyson_sphere.png");
 
     // Sky and console have separate lists even when they show the same star.
     private final Map<DysonCloud, CloudList> skyLists = new IdentityHashMap<>();
@@ -32,6 +40,7 @@ public final class DysonSkyRenderer {
     private World world;
     private int dimension;
     private long frame;
+    private final FloatBuffer panelView = BufferUtils.createFloatBuffer(16);
 
     private DysonSkyRenderer() {}
 
@@ -97,7 +106,7 @@ public final class DysonSkyRenderer {
     }
 
     private static double latitude(DysonSphere sphere, int row) {
-        return Math.PI * ((row + 0.5) / DysonSphere.lengthYFromSize[sphere.size] - 0.5);
+        return Math.toRadians(DysonSphere.getNodeLatitude(sphere.size, row));
     }
 
     public static float nodeScreenY(DysonSphere sphere, float radius, float spacing, int row) {
@@ -113,62 +122,118 @@ public final class DysonSkyRenderer {
                                   float scale, float spacing, float rotation, boolean preview) {
         float orbit = orbit(sphere, radius, spacing);
         float size = scale * (preview ? 18f : 28f);
+        DysonSphereGeometry geometry = DysonSphereGeometry.of(sphere.size);
+        DysonSphereGeometry.Plan plan = geometry.plan(sphere);
         glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glPushMatrix();
         glTranslatef(x, y, z);
         glRotatef(tilt, 0, 0, 1);
+        glRotatef(-rotation, 0, 1, 0);
         glDisable(GL_TEXTURE_2D);
         glDisable(GL_CULL_FACE);
         glDisable(GL_LIGHTING);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        for (int row = 0; row < DysonSphere.lengthYFromSize[sphere.size]; row++) {
-            double latitude = latitude(sphere, row);
-            float latitudeDegrees = (float) Math.toDegrees(latitude);
-            float nodeY = nodeScreenY(sphere, radius, spacing, row);
-            float rowRadius = orbit * (float) Math.cos(latitude);
-            for (int col = 0; col < DysonSphere.lengthXFromSize[sphere.size]; col++) {
-                int level = sphere.getNodeLevel(col, row);
-                int type = sphere.getNodeType(col, row);
-                if (!DysonSphere.isValidBlueprint(sphere.size, col, row, level, type)) continue;
-                int progress = sphere.getNodeBuildingProgress(col, row);
-                if (progress == 0 && !preview) continue;
-
-                float longitude = DysonSphere.getNodeLongitude(sphere.size, col, row) - rotation;
-                double angle = Math.toRadians(longitude);
-                float nodeX = nodeScreenX(sphere, radius, spacing, col, row, rotation);
-                float nodeZ = rowRadius * (float) Math.cos(angle);
-                boolean complete = progress >= DysonSphere.eachNodeRequiredPart[sphere.size];
-                float portion = Math.min(1f, progress / (float) DysonSphere.eachNodeRequiredPart[sphere.size]);
-                float alpha = progress == 0 ? 0.38f : 0.65f + 0.35f * portion;
-                int color = complete ? NODE_COLORS[type] : progress > 0 ? 0xF0A76B : NODE_COLORS[type];
-                glColor4f(((color >> 16) & 255) / 255f, ((color >> 8) & 255) / 255f, (color & 255) / 255f, alpha);
-                float arm = size * (0.75f + 0.25f * portion);
-                glPushMatrix();
-                glTranslatef(nodeX, nodeY, nodeZ);
-                // Local east and north span the tangent plane at the grid point.
-                glRotatef(longitude, 0, 1, 0);
-                glRotatef(-latitudeDegrees, 1, 0, 0);
-                drawNode(arm);
-                glPopMatrix();
-            }
+        // Every planned latitude row has one closed ring. Node links connect neighbouring rows separately.
+        glBegin(GL_TRIANGLES);
+        for (DysonSphereGeometry.Ring ring : plan.rings) {
+            float built = 0;
+            for (int node : ring.nodes) built = Math.max(built, portion(sphere, geometry.columns[node], geometry.rows[node]));
+            if (!preview && built <= 0) continue;
+            glColor4f(0.68f, 0.78f, 0.82f, built <= 0 ? 0.2f : 0.45f + built * 0.45f);
+            for (double[] point : ring.ribbon) vertex(point, orbit * 1.001);
         }
+        for (int i = 0; i < plan.edges.length; i++) {
+            int a = plan.edges[i][0], b = plan.edges[i][1];
+            float first = portion(sphere, geometry.columns[a], geometry.rows[a]);
+            float second = portion(sphere, geometry.columns[b], geometry.rows[b]);
+            float built = Math.min(first, second);
+            if (!preview && built <= 0) continue;
+            glColor4f(0.64f, 0.73f, 0.78f, built <= 0 ? 0.2f : 0.45f + built * 0.45f);
+            for (double[] point : plan.ribbons[i]) vertex(point, orbit * 1.001);
+        }
+        glEnd();
+        glEnable(GL_TEXTURE_2D);
+        Minecraft.getMinecraft().getTextureManager().bindTexture(NODE_TEXTURE);
+        for (int i = 0; i < geometry.points.length; i++) {
+            int col = geometry.columns[i], row = geometry.rows[i];
+            int level = sphere.getNodeLevel(col, row), type = sphere.getNodeType(col, row);
+            if (!DysonSphere.isValidBlueprint(sphere.size, col, row, level, type)) continue;
+            float built = portion(sphere, col, row);
+            if (built <= 0 && !preview) continue;
+            glColor4f(1f, built > 0 && built < 1 ? 0.72f : 1f, built > 0 && built < 1 ? 0.5f : 1f, built <= 0 ? 0.38f : 0.65f + 0.35f * built);
+            double[] point = geometry.points[i];
+            float arm = (float) Math.min(size * (0.75f + 0.25f * built), orbit * geometry.nearestSpacing[i] * 0.24);
+            glPushMatrix();
+            glTranslated(point[0] * orbit * 1.002, point[1] * orbit * 1.002, point[2] * orbit * 1.002);
+            glRotatef(DysonSphere.getNodeLongitude(sphere.size, col, row), 0, 1, 0);
+            glRotatef(-DysonSphere.getNodeLatitude(sphere.size, row), 1, 0, 0);
+            drawNode(arm, level, type);
+            glPopMatrix();
+        }
+        // Transparent shell surfaces follow the solid node/bridge pass so those remain correctly occluded.
+        drawCollectedPanels(sphere, geometry, orbit);
         glPopMatrix();
         glPopAttrib();
     }
 
-    private static void drawNode(float arm) {
-        float beam = arm * 0.15f;
-        float core = arm * 0.42f;
-        glBegin(GL_TRIANGLES);
-        rectangle(-arm, -beam, arm, beam);
-        rectangle(-beam, -arm, beam, arm);
-        for (int i = 0; i < 12; ++i) {
-            double start = i * Math.PI / 6, end = (i + 1) * Math.PI / 6;
-            glVertex3f(0, 0, 0);
-            glVertex3d(core * Math.cos(start), core * Math.sin(start), 0);
-            glVertex3d(core * Math.cos(end), core * Math.sin(end), 0);
+    private static float portion(DysonSphere sphere, int col, int row) {
+        return Math.max(0, Math.min(1, sphere.getNodeBuildingProgress(col, row) / (float) DysonSphere.eachNodeRequiredPart[sphere.size]));
+    }
+
+    private static void drawCollectedPanels(DysonSphere sphere, DysonSphereGeometry geometry, float orbit) {
+        float[] opacity = new float[geometry.points.length];
+        boolean visible = false;
+        for (int i = 0; i < opacity.length; i++) {
+            opacity[i] = (float) DysonSphereGeometry.fillFraction(sphere, geometry.columns[i], geometry.rows[i]);
+            visible |= opacity[i] > 0;
         }
+        if (!visible) return;
+
+        FloatBuffer view = INSTANCE.panelView;
+        view.clear();
+        glGetFloat(GL_MODELVIEW_MATRIX, view);
+        List<SurfacePanel> panels = new ArrayList<>();
+        for (int i = 0; i < opacity.length; i++) {
+            if (opacity[i] <= 0) continue;
+            for (DysonSphereGeometry.Panel panel : geometry.panels[i]) {
+                double depth = view.get(2) * panel.centre[0] + view.get(6) * panel.centre[1] + view.get(10) * panel.centre[2];
+                panels.add(new SurfacePanel(panel, opacity[i], depth));
+            }
+        }
+        panels.sort(Comparator.comparingDouble(panel -> panel.depth));
+        glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_TEXTURE_2D);
+        // Even the first few absorbed sails should be visible; translucent surfaces must not hide later geometry.
+        glDisable(GL_ALPHA_TEST);
+        glDepthMask(false);
+        glBegin(GL_TRIANGLES);
+        for (SurfacePanel panel : panels) {
+            glColor4f(0.78f, 0.66f, 0.39f, panel.opacity);
+            // Shared, unchanged edges form one continuous surface. Only opacity tracks absorption progress.
+            for (double[] point : panel.mesh.vertices) vertex(point, orbit * 0.999);
+        }
+        glEnd();
+        glPopAttrib();
+    }
+
+    private static final class SurfacePanel {
+        final DysonSphereGeometry.Panel mesh;
+        final float opacity;
+        final double depth;
+        SurfacePanel(DysonSphereGeometry.Panel mesh, float opacity, double depth) {
+            this.mesh = mesh; this.opacity = opacity; this.depth = depth;
+        }
+    }
+
+    private static void vertex(double[] point, double radius) {glVertex3d(point[0] * radius, point[1] * radius, point[2] * radius);}
+
+    private static void drawNode(float arm, int level, int type) {
+        float u = level * 32f, v = type * 32f;
+        glBegin(GL_TRIANGLES);
+        glTexCoord2f((u + 16) / 256f, (v + 3) / 256f); glVertex3f(0, -arm, 0);
+        glTexCoord2f((u + 3) / 256f, (v + 27) / 256f); glVertex3f(-0.8660254f * arm, 0.5f * arm, 0);
+        glTexCoord2f((u + 29) / 256f, (v + 27) / 256f); glVertex3f(0.8660254f * arm, 0.5f * arm, 0);
         glEnd();
     }
 

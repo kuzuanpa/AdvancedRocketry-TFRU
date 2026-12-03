@@ -685,9 +685,9 @@ public class RenderPlanetarySky extends IRenderHandler {
 			orbitClipPlane.put(0, x * normalScale).put(1, y * normalScale).put(2, z * normalScale).put(3, 0D);
 			GL11.glClipPlane(GL11.GL_CLIP_PLANE0, orbitClipPlane);
 			GL11.glEnable(GL11.GL_CLIP_PLANE0);
-			if (cloud != null && !front) DysonSkyRenderer.drawSkyCloud(cloud, radius * SAIL_ORBIT_RADIUS, distance, 90, cloudRotation);
+			// The inner cloud must be present before the outer shell's translucent pass.
+			if (cloud != null) DysonSkyRenderer.drawSkyCloud(cloud, radius * SAIL_ORBIT_RADIUS, distance, 90, cloudRotation);
 			if (sphere != null) sphere.draw(0, 0, radius, 0, 90, radius / 500F, 0.8F, sphereRotation);
-			if (cloud != null && front) DysonSkyRenderer.drawSkyCloud(cloud, radius * SAIL_ORBIT_RADIUS, distance, 90, cloudRotation);
 		} finally {
 			GL11.glPopMatrix();
 			GL11.glPopAttrib();

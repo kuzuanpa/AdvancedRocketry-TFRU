@@ -133,15 +133,17 @@ public class DysonSphere implements IDysonSphere{
         nbt.setInteger("gridVersion", GRID_VERSION);
         nbt.setInteger("size", size);
         int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
-        int[] progress = new int[lengthX * lengthY];
+        int[] progress = new int[lengthX * lengthY], sails = new int[lengthX * lengthY];
         byte[] levels = new byte[progress.length], types = new byte[progress.length];
         for (int y = 0; y < lengthY; y++) {
             int offset = gridIndex(size, 0, y);
             System.arraycopy(nodesBuildingProgress[y], 0, progress, offset, lengthX);
             System.arraycopy(nodesLevel[y], 0, levels, offset, lengthX);
             System.arraycopy(nodesType[y], 0, types, offset, lengthX);
+            System.arraycopy(nodesAbsorbedSails[y], 0, sails, offset, lengthX);
         }
         nbt.setIntArray("nodesBuildingProgress", progress);
+        nbt.setIntArray("nodesAbsorbedSails", sails);
         nbt.setByteArray("nodesLevel", levels);
         nbt.setByteArray("nodesType", types);
         return nbt;
@@ -156,7 +158,7 @@ public class DysonSphere implements IDysonSphere{
         if (!legacy && nbt.getInteger("gridVersion") != GRID_VERSION) return null;
         int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
         int cells = lengthX * lengthY;
-        int[] progress = nbt.getIntArray("nodesBuildingProgress");
+        int[] progress = nbt.getIntArray("nodesBuildingProgress"), sails = nbt.getIntArray("nodesAbsorbedSails");
         byte[] levels = nbt.getByteArray("nodesLevel"), types = nbt.getByteArray("nodesType");
         if (!legacy && (progress.length != cells || levels.length != cells || types.length != cells)) return null;
 
@@ -168,6 +170,7 @@ public class DysonSphere implements IDysonSphere{
             if (legacy && (lastWriter[source] != target || source >= levels.length || source >= types.length)) continue;
             if (isValidBlueprint(this.size, x, y, levels[source], types[source])) {
                 updateNode(x, y, levels[source], types[source], legacy ? 0 : Math.max(0, progress[source]));
+                if (!legacy && sails.length == cells) setAbsorbedSails(x, y, sails[source]);
             }
         }
         return this;
@@ -185,6 +188,8 @@ public class DysonSphere implements IDysonSphere{
     }
 
     public int[][] nodesBuildingProgress;
+    /** Display-only active sails assigned by the owning engineering ledger; never an inventory. */
+    public int[][] nodesAbsorbedSails;
     public byte[][] nodesLevel;
     public byte[][] nodesType;
     public byte size = -1;
@@ -210,6 +215,19 @@ public class DysonSphere implements IDysonSphere{
         return getDisplayNodeX(size, x, y) * 360f / getValidNodesInARow(size, y);
     }
 
+    /** Move only the two outermost rings 40% of a row step towards the equator. */
+    public static float getNodeLatitude(byte size, int row) {
+        if (!isValidSize(size) || row < 0 || row >= lengthYFromSize[size]) throw new IllegalArgumentException("Invalid sphere row");
+        int rows = lengthYFromSize[size];
+        double position = row + 0.5;
+        if (row == 0) position += 0.4;
+        else if (row == rows - 1) position -= 0.4;
+        return (float) (180 * (position / rows - 0.5));
+    }
+
+    public int getAbsorbedSails(int x, int y) {return nodesAbsorbedSails[y][x];}
+    public void setAbsorbedSails(int x, int y, long count) {nodesAbsorbedSails[y][x] = (int) Math.max(0, Math.min(Integer.MAX_VALUE, count));}
+
     public void updateNode(int x, int y, int level, int type, int progress) {
         nodesLevel[y][x] = (byte) level;
         nodesType[y][x] = (byte) type;
@@ -232,6 +250,7 @@ public class DysonSphere implements IDysonSphere{
         this.size = size;
         int lengthX = lengthXFromSize[size], lengthY = lengthYFromSize[size];
         nodesBuildingProgress = new int[lengthY][lengthX];
+        nodesAbsorbedSails = new int[lengthY][lengthX];
         nodesLevel = new byte[lengthY][lengthX];
         nodesType = new byte[lengthY][lengthX];
         return this;

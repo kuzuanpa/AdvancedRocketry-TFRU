@@ -41,7 +41,7 @@ minecraft {
     replaceIn "src/main/java/zmaster587/advancedRocketry/AdvancedRocketry.java"
     replace "@BUILD@", project.getBuildNumber()
 
-    replace "%LIBVULPESVERSION%", "0.2.10-TFRU"
+    replace "%LIBVULPESVERSION%", "0.2.10"
     replace "%VERSION%", project.version
     accessTransformer("libs/kguilib_at.cfg")
     accessTransformer("libs/tfc_at.cfg")
@@ -116,7 +116,7 @@ dependencies {
     implementation "cn.kuzuanpa:TerraFirmaCraft-TFRU:0.83.0:dev"
     implementation "cn.kuzuanpa:TFCTech-TFRU:0.3.0:dev"
     implementation "cn.kuzuanpa:ktfruaddon:1.3.2:dev"
-    implementation "cn.kuzuanpa:LibVulpes-TFRU:0.2.12:deobf"
+    implementation "cn.kuzuanpa:LibVulpes-TFRU:0.2.13:deobf"
 
     // real examples
     //compile 'com.mod-buildcraft:buildcraft:7.0.20:dev'  // adds buildcraft to the dev env
@@ -196,4 +196,20 @@ publishing {
         mavenLocal()
         // Add the repositories you want to publish to here.
     }
+}
+
+
+def dysonSphereGeometryRegression = tasks.register('dysonSphereGeometryRegression', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'zmaster587.advancedRocketry.api.stations.DysonSphereGeometryRegression'
+}
+tasks.named('check') {dependsOn dysonSphereGeometryRegression}
+
+// Headless export of the same mesh used by the sky and monitor.
+tasks.register('dysonSphereGeometryPreview', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'zmaster587.advancedRocketry.api.stations.DysonSphereGeometryPreview'
+    args file('build/reports/dyson-sphere-mesh.txt').absolutePath
 }
