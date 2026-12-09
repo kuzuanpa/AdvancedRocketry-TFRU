@@ -57,7 +57,9 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.ChatComponentTranslation;
 import net.minecraft.util.MathHelper;
+import net.minecraft.util.StatCollector;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.common.util.ForgeDirection;
 
@@ -66,14 +68,27 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 
 	protected ModulePlanetSelector container;
 	private ModuleText canWarp;
+	private ModuleButton warpButton;
+	private ModuleButton selectWarpTarget;
 	DimensionProperties dimCache;
 	private SpaceObject station;
 	private static final int ARTIFACT_BEGIN_RANGE = 4, ARTIFACT_END_RANGE = 8;
 	ModulePanetImage srcPlanetImg, dstPlanetImg;
 	ModuleSync sync1, sync2, sync3;
-	ModuleText srcPlanetText, dstPlanetText, warpFuel, status, warpCapacity;
-	int warpCost = -1;
-	int dstPlanet, srcPlanet;
+	ModuleText srcPlanetText, dstPlanetText, warpFuel, warpCapacity;
+	private int warpCost = Integer.MAX_VALUE;
+	private WarpStatus warpStatus = WarpStatus.CHECKING;
+
+	private enum WarpStatus {
+		CHECKING("checking"), READY("ready"), OFF_STATION("offStation"), TRANSIT("transit"),
+		TARGET("chooseTarget"), ARTIFACT("missingart"), CORE("missingCore"), FUEL("fuelShort");
+
+		final String key;
+
+		WarpStatus(String key) {
+			this.key = "msg.warpmon." + key;
+		}
+	}
 	private final ModuleTab tabModule;
 	private static final byte TAB_SWITCH = 4, STORE_DATA = 10, LOAD_DATA = 20, SEARCH = 5, PROGRAMFROMCHIP = 6;
 	private final @NotNull MultiData data;
@@ -103,10 +118,11 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 
 
 	protected int getTravelCost() {
-		if(getSpaceObject() != null) {
-			DimensionProperties properties = getSpaceObject().getProperties().getParentProperties();
-			//properties.orbitalDist = 1;
-			DimensionProperties destProperties = DimensionManager.getInstance().getDimensionProperties(getSpaceObject().getDestOrbitingBody());
+		SpaceObject station = getSpaceObject();
+		if (station != null && station.getOrbitingPlanetId() != SpaceObjectManager.WARPDIMID
+				&& isValidOrbitTarget(station.getDestOrbitingBody()) && station.getOrbitingPlanetId() != station.getDestOrbitingBody()) {
+			DimensionProperties properties = station.getProperties().getParentProperties();
+			DimensionProperties destProperties = DimensionManager.getInstance().getDimensionProperties(station.getDestOrbitingBody());
 
 			if(properties == DimensionManager.defaultSpaceDimensionProperties)
 				return Integer.MAX_VALUE;
@@ -136,6 +152,28 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 			}
 		}
 		return Integer.MAX_VALUE;
+	}
+
+	private boolean isValidOrbitTarget(int id) {
+		return id != -1 && id != SpaceObjectManager.WARPDIMID && id != Configuration.spaceDimId
+				&& id != Configuration.stationDimId && (id == 0 || DimensionManager.getInstance().isDimensionCreated(id));
+	}
+
+	private WarpStatus getWarpStatus(@Nullable SpaceObject station, int cost) {
+		if (station == null) return WarpStatus.OFF_STATION;
+		if (station.getOrbitingPlanetId() == SpaceObjectManager.WARPDIMID) return WarpStatus.TRANSIT;
+		int destination = station.getDestOrbitingBody();
+		if (cost == Integer.MAX_VALUE || !isValidOrbitTarget(destination) || destination == station.getOrbitingPlanetId())
+			return WarpStatus.TARGET;
+		if (!meetsArtifactReq(DimensionManager.getInstance().getDimensionProperties(destination)))
+			return WarpStatus.ARTIFACT;
+		if (!station.hasUsableWarpCore()) return WarpStatus.CORE;
+		return station.getFuelAmount() < cost ? WarpStatus.FUEL : WarpStatus.READY;
+	}
+
+	private long getWarpSeconds(SpaceObject station) {
+		long remaining = Math.max(0, station.getTransitionTime() - worldObj.getTotalWorldTime());
+		return (remaining + 19) / 20;
 	}
 
 	@Override
@@ -170,10 +208,13 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 				modules.add(sync2);
 				modules.add(sync3);
 
-				@Nullable ISpaceObject station = getSpaceObject();
+				@Nullable SpaceObject station = getSpaceObject();
 				boolean isOnStation = station != null;
-				if(worldObj.isRemote)
+				if (worldObj.isRemote) {
+					warpStatus = WarpStatus.CHECKING;
+					warpCost = Integer.MAX_VALUE;
 					setPlanetModuleInfo();
+				}
 
 				//Source planet
 				int baseX = 10;
@@ -186,7 +227,7 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 					modules.add(srcPlanetImg);
 
 					
-					ModuleText text = new ModuleText(baseX + 4, baseY + 4, "Orbiting:", 0xFFFFFF);
+					ModuleText text = new ModuleText(baseX + 4, baseY + 4, StatCollector.translateToLocal("msg.warpmon.orbit"), 0xFFFFFF);
 					text.setAlwaysOnTop(true);
 					modules.add(text);
 					
@@ -198,33 +239,25 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 					modules.add(new ModuleScaledImage(baseX,baseY,70,3, TextureResources.horizontalBar));
 					modules.add(new ModuleScaledImage(baseX,baseY + sizeY - 3,70,-3, TextureResources.horizontalBar));
 				}
-				modules.add(new ModuleButton(baseX - 3, baseY + sizeY, 0, LibVulpes.proxy.getLocalizedString("msg.warpmon.selectplanet"), this,  zmaster587.libVulpes.inventory.TextureResources.buttonBuild, sizeX + 6, 16));
+				selectWarpTarget = new ModuleButton(baseX - 3, baseY + sizeY, 0,
+						LibVulpes.proxy.getLocalizedString("msg.warpmon.selectplanet"), this,
+						zmaster587.libVulpes.inventory.TextureResources.buttonBuild, sizeX + 6, 16);
+				modules.add(selectWarpTarget);
 
-
-				//Status text
-				modules.add(new ModuleText(baseX, baseY + sizeY + 20, LibVulpes.proxy.getLocalizedString("msg.warpmon.corestatus"), 0x1b1b1b));
-				boolean flag = isOnStation && getSpaceObject().getFuelAmount() >= getTravelCost() && getSpaceObject().hasUsableWarpCore();
-				flag = flag && !(getSpaceObject().getDestOrbitingBody() == -1 || getSpaceObject().getOrbitingPlanetId() == getSpaceObject().getDestOrbitingBody());
-				boolean artifactFlag = (dimCache != null && meetsArtifactReq(dimCache));
-				canWarp = new ModuleText(baseX, baseY + sizeY + 30, (isOnStation && (getSpaceObject().getDestOrbitingBody() == -1 || getSpaceObject().getOrbitingPlanetId() == getSpaceObject().getDestOrbitingBody())) ? LibVulpes.proxy.getLocalizedString("msg.warpmon.nowhere") : 
-					(!artifactFlag ? LibVulpes.proxy.getLocalizedString("msg.warpmon.missingart") : (flag ? LibVulpes.proxy.getLocalizedString("msg.warpmon.ready") : LibVulpes.proxy.getLocalizedString("msg.warpmon.notready"))), flag && artifactFlag ? 0x1baa1b : 0xFF1b1b);
+				canWarp = new ModuleText(baseX, 146, "", 0x303030);
 				modules.add(canWarp);
-				modules.add(new ModuleProgress(baseX, baseY + sizeY + 40, 10, new IndicatorBarImage(70, 58, 53, 8, 122, 58, 5, 8, ForgeDirection.EAST, TextureResources.progressBars), this));
-				//modules.add(new ModuleText(baseX + 82, baseY + sizeY + 20, "Fuel Cost:", 0x1b1b1b));
-
-				warpCost = getTravelCost();
-				
-				
-
+				modules.add(new ModuleProgress(baseX, 128, 10, new IndicatorBarImage(70, 58, 53, 8, 122, 58, 5, 8,
+						ForgeDirection.EAST, TextureResources.progressBars), this));
 
 				//DEST planet
 				baseX = 94;
 				baseY = 20;
 				sizeX = 70;
 				sizeY = 70;
-				ModuleButton warp = new ModuleButton(baseX - 3, baseY + sizeY,1, LibVulpes.proxy.getLocalizedString("msg.warpmon.warp"), this ,  zmaster587.libVulpes.inventory.TextureResources.buttonBuild, sizeX + 6, 16);
-
-				modules.add(warp);
+				warpButton = new ModuleButton(baseX - 3, baseY + sizeY, 1,
+						StatCollector.translateToLocal("msg.flight.warp"), this,
+						zmaster587.libVulpes.inventory.TextureResources.buttonBuild, sizeX + 6, 16);
+				modules.add(warpButton);
 
 				if(dimCache == null && isOnStation && station.getOrbitingPlanetId() != SpaceObjectManager.WARPDIMID )
 					dimCache = DimensionManager.getInstance().getDimensionProperties(station.getOrbitingPlanetId());
@@ -234,14 +267,11 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 				}
 
 				if(worldObj.isRemote) {
-					warpFuel.setText(LibVulpes.proxy.getLocalizedString("msg.warpmon.fuelcost") + (flag ? String.valueOf(warpCost) : LibVulpes.proxy.getLocalizedString("msg.warpmon.na")));
-					warpCapacity.setText(LibVulpes.proxy.getLocalizedString("msg.warpmon.fuel") + (isOnStation ? getSpaceObject().getFuelAmount() : LibVulpes.proxy.getLocalizedString("msg.warpmon.na")));
+					setPlanetModuleInfo();
 					modules.add(warpFuel);
 					modules.add(warpCapacity);
 
-					if(dimCache != null && worldObj.isRemote) {
-						modules.add(dstPlanetImg);
-					}
+					modules.add(dstPlanetImg);
 					
 					ModuleText text = new ModuleText(baseX + 4, baseY + 4, LibVulpes.proxy.getLocalizedString("msg.warpmon.dest"), 0xFFFFFF);
 					text.setAlwaysOnTop(true);
@@ -294,14 +324,13 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 		SpaceObject station = getSpaceObject();
 		boolean isOnStation = station != null;
 		DimensionProperties location;
-		boolean hasAtmo = true;
 		String planetName;
 
 		if(isOnStation) {
 			DimensionProperties properties = DimensionManager.getInstance().getDimensionProperties(station.getOrbitingPlanetId());
 			location = properties;
-            properties.hasAtmosphere();
-            planetName = properties.getName();
+			planetName = station.getOrbitingPlanetId() == SpaceObjectManager.WARPDIMID
+					? StatCollector.translateToLocal("msg.warpmon.inWarp") : properties.getName();
 		}
 		else {
 			location = DimensionManager.getInstance().getDimensionProperties(worldObj.provider.dimensionId);
@@ -311,15 +340,17 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 				planetName = "???";
 		}
 
-		boolean flag = isOnStation && getSpaceObject().getFuelAmount() >= warpCost && getSpaceObject().hasUsableWarpCore();
-
-		if(canWarp != null) {
-			flag = flag && !(getSpaceObject().getDestOrbitingBody() == -1 || getSpaceObject().getOrbitingPlanetId() == getSpaceObject().getDestOrbitingBody());
-			boolean artifactFlag = (dimCache != null && meetsArtifactReq(dimCache));
-			canWarp.setText(isOnStation && (getSpaceObject().getDestOrbitingBody() == -1 || getSpaceObject().getOrbitingPlanetId() == getSpaceObject().getDestOrbitingBody()) ? LibVulpes.proxy.getLocalizedString("msg.warpmon.nowhere") : 
-				(!artifactFlag ? LibVulpes.proxy.getLocalizedString("msg.warpmon.missingart") : (flag ? LibVulpes.proxy.getLocalizedString("msg.warpmon.ready") : LibVulpes.proxy.getLocalizedString("msg.warpmon.notready"))));
-			canWarp.setColor(flag && artifactFlag ? 0x1baa1b : 0xFF1b1b);
+		WarpStatus status = isOnStation && station.getOrbitingPlanetId() == SpaceObjectManager.WARPDIMID
+				? WarpStatus.TRANSIT : warpStatus;
+		if (canWarp != null) {
+			canWarp.setText(status == WarpStatus.TRANSIT && isOnStation
+					? StatCollector.translateToLocalFormatted(status.key, getWarpSeconds(station))
+					: StatCollector.translateToLocal(status.key));
+			canWarp.setColor(status == WarpStatus.READY ? 0x296C34 : 0x783313);
 		}
+		if (warpButton != null) warpButton.setEnabled(status == WarpStatus.READY);
+		if (selectWarpTarget != null)
+			selectWarpTarget.setEnabled(isOnStation && station.getOrbitingPlanetId() != SpaceObjectManager.WARPDIMID);
 
 		if(worldObj.isRemote) {
 			if(srcPlanetImg == null ) {
@@ -332,8 +363,8 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 				srcPlanetImg = new ModulePanetImage(baseX + 10,baseY + 10,sizeX - 20, location);
 				srcPlanetText = new ModuleText(baseX + 4, baseY + 56, "", 0xFFFFFF);
 				srcPlanetText.setAlwaysOnTop(true);
-				warpFuel = new ModuleText(baseX + 82, baseY + sizeY + 25, "", 0x1b1b1b);
-				warpCapacity = new ModuleText(baseX + 82, baseY + sizeY + 35, "", 0x1b1b1b);
+				warpFuel = new ModuleText(10, 110, "", 0x1b1b1b);
+				warpCapacity = new ModuleText(94, 110, "", 0x1b1b1b);
 
 				//DEST planet
 				baseX = 94;
@@ -350,17 +381,16 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 			srcPlanetText.setText(planetName);
 
 
-			warpFuel.setText(LibVulpes.proxy.getLocalizedString("msg.warpmon.fuelcost") + (warpCost < Integer.MAX_VALUE ? String.valueOf(warpCost) : LibVulpes.proxy.getLocalizedString("msg.warpmon.na")));
-			warpCapacity.setText(LibVulpes.proxy.getLocalizedString("msg.warpmon.fuel") + (isOnStation ? station.getFuelAmount() : LibVulpes.proxy.getLocalizedString("msg.warpmon.na")));
-
-
-
-			DimensionProperties dstProps = null;
-			if(isOnStation && station.getOrbitingPlanetId() != SpaceObjectManager.WARPDIMID )
-				dstProps = DimensionManager.getInstance().getDimensionProperties(dstPlanet);
+			String unavailable = LibVulpes.proxy.getLocalizedString("msg.warpmon.na");
+			warpFuel.setText(StatCollector.translateToLocalFormatted("msg.flight.warpCost",
+					warpCost == Integer.MAX_VALUE || status == WarpStatus.TRANSIT ? unavailable : String.valueOf(warpCost)));
+			warpCapacity.setText(LibVulpes.proxy.getLocalizedString("msg.warpmon.fuel")
+					+ (isOnStation ? station.getFuelAmount() : unavailable));
+			int destination = isOnStation ? station.getDestOrbitingBody() : -1;
+			DimensionProperties dstProps = isValidOrbitTarget(destination)
+					? DimensionManager.getInstance().getDimensionProperties(destination) : null;
 
 			if(dstProps != null) {
-                dstProps.hasAtmosphere();
                 planetName = dstProps.getName();
 				location = dstProps;
 
@@ -372,7 +402,7 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 
 			}
 			else {
-				dstPlanetText.setText("???");
+				dstPlanetText.setText(StatCollector.translateToLocal("msg.warpmon.noTarget"));
 				dstPlanetImg.setVisible(false);
 			}
 		}
@@ -444,22 +474,35 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 		else if(id == 1 || id == 3) {
 			int dimId = nbt.getInteger("id");
 
-			if(isPlanetKnown(DimensionManager.getInstance().getDimensionProperties(dimId))) {
+			if (container != null && isValidOrbitTarget(dimId)
+					&& isPlanetKnown(DimensionManager.getInstance().getDimensionProperties(dimId))) {
 				container.setSelectedSystem(dimId);
-				selectSystem(dimId);
+				previewWarpTarget(dimId);
+				SpaceObject station = getSpaceObject();
+				if (id == 3 && station != null && station.getOrbitingPlanetId() != SpaceObjectManager.WARPDIMID) {
+					station.setDestOrbitingBody(dimId);
+					markDirty();
+					worldObj.markBlockForUpdate(xCoord, yCoord, zCoord);
+				}
 			}
-
-			//Update known planets
-			markDirty();
-			worldObj.markBlockForUpdate(xCoord, yCoord, zCoord);
 			if(id == 3)
 				player.openGui(LibVulpes.instance, guiId.MODULARNOINV.ordinal(), worldObj, this.xCoord, this.yCoord, this.zCoord);
 		}
 		else if(id == 2) {
 			SpaceObject station = getSpaceObject();
 
-			if(station != null && station.hasUsableWarpCore() && station.useFuel(getTravelCost()) != 0 && meetsArtifactReq(DimensionManager.getInstance().getDimensionProperties(station.getDestOrbitingBody()))) {
-				SpaceObjectManager.getSpaceManager().moveStationToBody(station, station.getDestOrbitingBody(), Math.max(Math.min(getTravelCost()*5, 5000),0));
+			int cost = getTravelCost();
+			WarpStatus status = getWarpStatus(station, cost);
+			if (status != WarpStatus.READY) {
+				if (status == WarpStatus.TRANSIT)
+					player.addChatMessage(new ChatComponentTranslation(status.key, getWarpSeconds(station)));
+				else player.addChatMessage(new ChatComponentTranslation(status.key));
+				return;
+			}
+
+			if (station.useFuel(cost) == cost) {
+				SpaceObjectManager.getSpaceManager().moveStationToBody(station, station.getDestOrbitingBody(),
+						(int)Math.min((long)cost * 5, 5000));
 
 
 				for (Object plr : worldObj.playerEntities) {
@@ -535,20 +578,11 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 
 	@Override
 	public void onSelected(Object sender) {
-		selectSystem(container.getSelectedSystem());
+		previewWarpTarget(container.getSelectedSystem());
 	}
 
-	private void selectSystem(int id) {
-		if(getSpaceObject().getOrbitingPlanetId() == SpaceObjectManager.WARPDIMID || id == SpaceObjectManager.WARPDIMID)
-			dimCache = null;
-		else {
-			dimCache = DimensionManager.getInstance().getDimensionProperties(container.getSelectedSystem());
-
-			ISpaceObject station = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords(this.xCoord, this.zCoord);
-			if(station != null) {
-				station.setDestOrbitingBody(id);
-			}
-		}
+	private void previewWarpTarget(int id) {
+		dimCache = isValidOrbitTarget(id) ? DimensionManager.getInstance().getDimensionProperties(id) : null;
 	}
 
 	@Override
@@ -559,12 +593,9 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 
 	@Override
 	public float getNormallizedProgress(int id) {
-		//Screw it, the darn thing will stop updating inv in certain circumstances
-		if(worldObj.isRemote) {
-			setPlanetModuleInfo();
-		}
-
-		return getProgress(id)/(float)getTotalProgress(id);
+		if (id == 10 && worldObj.isRemote) setPlanetModuleInfo();
+		int total = getTotalProgress(id);
+		return total > 0 ? getProgress(id) / (float)total : 0;
 	}
 
 	@Override
@@ -625,36 +656,19 @@ public class TileWarpShipMonitor extends TileEntity implements IModularInventory
 
 	@Override
 	public void setData(int id, int value) {
-		//Id: 0, destination planet
-		//Id: 1, source planet
-
-		if(id == 2) {
-			warpCost = value;
-		}
-		if(id == 1)
-			srcPlanet = value;
-		else if (id == 0)
-			dstPlanet = value;
+		// Container properties carry signed shorts; send each half of the 32-bit fuel quote.
+		if (id == 0) warpStatus = WarpStatus.values()[value];
+		if (id == 1) warpCost = (warpCost & 0xFFFF0000) | (value & 0xFFFF);
+		if (id == 2) warpCost = (warpCost & 0xFFFF) | ((value & 0xFFFF) << 16);
 		setPlanetModuleInfo();
 	}
 
-
 	@Override
 	public int getData(int id) {
-
-		if(id == 2)
-			return getTravelCost();
-
-		@Nullable ISpaceObject station = getSpaceObject();
-		boolean isOnStation = station != null;
-		if(isOnStation) {
-			if(id == 1)
-				return station.getOrbitingPlanetId();
-			else //id == 1
-				return station.getDestOrbitingBody();
-		}
-
-		return 0;
+		int cost = getTravelCost();
+		if (id == 0) return getWarpStatus(getSpaceObject(), cost).ordinal();
+		if (id == 1) return (short)cost;
+		return (short)(cost >>> 16);
 	}
 
 	@Override

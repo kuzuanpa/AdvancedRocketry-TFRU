@@ -21,17 +21,23 @@ public class SoundRocketEngine extends MovingSound {
 		if(rocket.isDead)
 			this.donePlaying = true;
 
-		if(rocket.isInFlight() && rocket.areEnginesRunning())
+		if (rocket.isInSpace()) {
+			float targetVolume = rocket.areEnginesRunning() ? 0.24f : 0f;
+			volume += (targetVolume - volume) * 0.35f;
+			field_147663_c = rocket.isBraking() ? 0.85f : 1.05f;
+		}
+		else if(rocket.areEnginesRunning())
 			this.volume = Math.max(DimensionManager.getInstance().getDimensionProperties(rocket.worldObj.provider.dimensionId).getAtmosphereDensityAtHeight(rocket.posY), 0.05f);
 		else
 			this.volume = 0;
 
-		this.field_147663_c = (volume + 1f)*0.6f;
-		
-		if(!rocket.isInOrbit())
-			this.field_147663_c += 0.4f*((float) (Math.max(Math.abs(1 - rocket.motionY), 0f) + 1f));
-		else
-			this.field_147663_c += 0.4f*((float) (Math.max(Math.abs(rocket.motionY/5f), 0f) + 1f));
+		if (!rocket.isInSpace()) {
+			this.field_147663_c = (volume + 1f) * 0.6f;
+			if (!rocket.isInOrbit())
+				this.field_147663_c += 0.4f * (float)(Math.abs(1 - rocket.motionY) + 1);
+			else
+				this.field_147663_c += 0.4f * (float)(Math.abs(rocket.motionY / 5f) + 1);
+		}
 
 		this.xPosF = (float) rocket.posX;
 		this.yPosF = (float) rocket.posY;

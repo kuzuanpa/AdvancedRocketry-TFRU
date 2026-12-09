@@ -52,6 +52,8 @@ public class PacketStationUpdate extends BasePacket {
 			break;
 		case ORBIT_UPDATE:
 			out.writeInt(spaceObject.getOrbitingPlanetId());
+			out.writeInt(spaceObject.getDestOrbitingBody());
+			out.writeLong(spaceObject.getTransitionTime());
 			break;
 		case FUEL_UPDATE:
 			if(spaceObject instanceof SpaceObject)
@@ -93,7 +95,7 @@ public class PacketStationUpdate extends BasePacket {
 		stationNumber = in.readInt();
 		spaceObject = SpaceObjectManager.getSpaceManager().getSpaceStation(stationNumber);
 		type = Type.values()[in.readInt()];
-
+		if (spaceObject == null) return;
 
 		switch(type) {
 		case DEST_ORBIT_UPDATE:
@@ -101,6 +103,8 @@ public class PacketStationUpdate extends BasePacket {
 			break;
 		case ORBIT_UPDATE:
 			spaceObject.setOrbitingBody(in.readInt());
+			spaceObject.setDestOrbitingBody(in.readInt());
+			spaceObject.beginTransition(in.readLong());
 			break;
 		case FUEL_UPDATE:
 			if(spaceObject instanceof SpaceObject)

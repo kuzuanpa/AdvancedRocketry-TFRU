@@ -238,6 +238,12 @@ public class EntityElevatorCapsule extends Entity implements INetworkEntity {
 			if(srcTilePos != null) setSourceTile(srcTilePos);
 		}
 		
+		if (worldObj.isRemote && riddenByEntity != null && riddenByEntity == net.minecraft.client.Minecraft.getMinecraft().thePlayer
+				&& (isAscending() || isDescending())) {
+			String phase = EntityRocket.flightText(isAscending() ? "phase.ascent" : "phase.descent");
+			String target = EntityRocket.flightText("target", TileSpaceElevator.getDestinationName(dstTilePos));
+			AdvancedRocketry.proxy.displayMessage(phase + "\n" + target, 5);
+		}
 		if(isAscending() && srcTilePos!=null && dstTilePos != null) {
 
 			if(this.posY > 255)
@@ -388,10 +394,13 @@ public class EntityElevatorCapsule extends Entity implements INetworkEntity {
 				
 				if(srcTile instanceof TileSpaceElevator && !((TileSpaceElevator) srcTile).getMachineEnabled())
 					AdvancedRocketry.proxy.displayMessage(LibVulpes.proxy.getLocalizedString("msg.spaceElevator.turnedOff"),5);
-				else if(dstTilePos != null) 
-					AdvancedRocketry.proxy.displayMessage(LibVulpes.proxy.getLocalizedString("msg.spaceElevator.ascentReady") + ": " + (int)((MAX_STANDTIME - getStandTime())/20) + "\nDST " + dstTilePos,5);
-				else 
-					AdvancedRocketry.proxy.displayMessage(LibVulpes.proxy.getLocalizedString("msg.label.noneSelected"), 5);
+				else if (dstTilePos != null) {
+					int seconds = (int)Math.ceil(Math.max(0, MAX_STANDTIME - getStandTime()) / 20);
+					String status = EntityRocket.flightText(seconds == 0 ? "elevatorWaiting" : "elevatorDeparture", seconds);
+					AdvancedRocketry.proxy.displayMessage(status + "\n"
+							+ EntityRocket.flightText("target", TileSpaceElevator.getDestinationName(dstTilePos)), 5);
+				}
+				else AdvancedRocketry.proxy.displayMessage(EntityRocket.flightText("noTarget"), 5);
 			}			
 		}
 

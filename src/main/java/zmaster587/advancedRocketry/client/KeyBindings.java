@@ -31,26 +31,13 @@ public class KeyBindings {
 			final EntityPlayerSP player = minecraft.thePlayer;
 
 
-			//Prevent control when a GUI is open
-			if(Minecraft.getMinecraft().currentScreen != null)// && Minecraft.getMinecraft().currentScreen instanceof GuiChat)
-				return;
-			
-			
-			//EntityRocket rocket;
-			//If the space bar is pressed then send a packet to the server and launch the rocket
-			/*if(/*launch.isPressed()* / false && player.ridingEntity instanceof EntityRocket && !(rocket = (EntityRocket)player.ridingEntity).isInFlight()) {
-				PacketHandler.sendToServer(new PacketEntity(rocket, (byte)EntityRocket.PacketType.LAUNCH.ordinal()));
-				rocket.launch();
-			}*/
-			
-			if(player.ridingEntity instanceof EntityRocket) {
+			// Vehicle actions require the game view, including the launch/descend edge.
+			if (player == null || minecraft.currentScreen != null || !minecraft.inGameHasFocus) return;
+
+			if (player.ridingEntity instanceof EntityRocket && Keyboard.getEventKey() == Keyboard.KEY_SPACE
+					&& Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent()) {
 				EntityRocket rocket = (EntityRocket)player.ridingEntity;
-				if(!rocket.isInFlight() && Keyboard.isKeyDown(Keyboard.KEY_SPACE)) {
-					if(Minecraft.getMinecraft().inGameHasFocus && player.equals(Minecraft.getMinecraft().thePlayer)) {
-						rocket.prepareLaunch();
-					}
-				}
-				
+				if (!rocket.isInFlight() && !rocket.isInSpace()) rocket.prepareLaunch();
 			}
 
 			if(toggleJetpack.isPressed()) {
@@ -73,12 +60,10 @@ public class KeyBindings {
 			}
 		}
 		
-		//static KeyBinding launch = new KeyBinding("Launch", Keyboard.KEY_SPACE, "key.controls." + Constants.modId);
 		static final KeyBinding toggleJetpack = new KeyBinding(LibVulpes.proxy.getLocalizedString("key.toggleJetpack"), Keyboard.KEY_X, LibVulpes.proxy.getLocalizedString("key.controls." + Constants.modId));
 		static final @NotNull KeyBinding openRocketUI	= new KeyBinding(LibVulpes.proxy.getLocalizedString("key.openRocketUI"), Keyboard.KEY_C, LibVulpes.proxy.getLocalizedString("key.controls." + Constants.modId));
 		
 		public static void init() {
-			//ClientRegistry.registerKeyBinding(launch);
 			ClientRegistry.registerKeyBinding(toggleJetpack);
 			ClientRegistry.registerKeyBinding(openRocketUI);
 		}

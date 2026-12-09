@@ -23,6 +23,7 @@ import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.client.ForgeHooksClient;
 import net.minecraftforge.client.IRenderHandler;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent.ElementType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -33,6 +34,7 @@ import zmaster587.advancedRocketry.api.IPlanetaryProvider;
 import zmaster587.advancedRocketry.api.RocketEvent;
 import zmaster587.advancedRocketry.api.armor.IFillableArmor;
 import zmaster587.advancedRocketry.atmosphere.AtmosphereHandler;
+import zmaster587.advancedRocketry.client.RocketHud;
 import zmaster587.advancedRocketry.client.render.ClientDynamicTexture;
 import zmaster587.advancedRocketry.client.render.planet.RenderPlanetarySky;
 import zmaster587.advancedRocketry.dimension.DimensionManager;
@@ -51,6 +53,7 @@ import java.util.Random;
 public class RocketEventHandler extends Gui {
 
 	private final ResourceLocation background = TextureResources.rocketHud;
+	private final RocketHud rocketHud = new RocketHud();
 	private static ClientDynamicTexture earth;
 	private static ClientDynamicTexture outerBounds;
 	private static final int getImgSize = 512;
@@ -347,62 +350,19 @@ public class RocketEventHandler extends Gui {
 	}
 
 	@SubscribeEvent
+	public void onRenderWorldLast(RenderWorldLastEvent event) {
+		Entity rider = Minecraft.getMinecraft().thePlayer;
+		if (rider != null && rider.ridingEntity instanceof EntityRocket) {
+			EntityRocket rocket = (EntityRocket)rider.ridingEntity;
+			if (rocket.isInSpace()) rocketHud.captureProjection(rocket, event.partialTicks);
+		}
+	}
+
+	@SubscribeEvent
 	public void onScreenRender(RenderGameOverlayEvent.Post event) {
-		Entity ride;
-		if(event.type == ElementType.HOTBAR) {
-			if((ride = Minecraft.getMinecraft().thePlayer.ridingEntity) instanceof EntityRocket) {
-				EntityRocket rocket = (EntityRocket)ride;
-
-				GL11.glEnable(GL11.GL_BLEND);
-				//GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE);
-
-				Minecraft.getMinecraft().renderEngine.bindTexture(background);
-
-				//Draw BG
-				this.drawTexturedModalRect(0, 0, 0, 0, 17, 252);
-
-				//Draw altitude indicator
-				float percentOrbit = MathHelper.clamp_float((float) ((rocket.posY - rocket.worldObj.provider.getAverageGroundLevel())/(float)(Configuration.orbit-rocket.worldObj.provider.getAverageGroundLevel())), 0f, 1f);
-				this.drawTexturedModalRect(3, 8 + (int)(79*(1 - percentOrbit)), 17, 0, 6, 6); //6 to 83
-
-				//Draw Velocity indicator
-				this.drawTexturedModalRect(3, 94 + (int)(69*(0.5 - (MathHelper.clamp_float((float) (rocket.motionY), -1f, 1f)/2f))), 17, 0, 6, 6); //94 to 161
-
-				//Draw fuel indicator
-				int size = (int)(68*(rocket.getFuelAmount() /(float)rocket.getFuelCapacity()));
-				this.drawTexturedModalRect(3, 242 - size, 17, 75 - size, 3, size); //94 to 161
-
-				GL11.glDisable(GL11.GL_BLEND);
-				String str = rocket.getTextOverlay();
-				if(!str.isEmpty()) {
-
-					String[] strs = str.split("\n");
-					int numLines = 0;
-
-					//Off the longest line rather than the whole message: an extra line does not make the ones
-					//already there any wider, and shrinking the lot when one is added reads as a glitch
-					int longestLine = 0;
-					for(String partStr : strs)
-						longestLine = Math.max(longestLine, partStr.length());
-
-					float scale = longestLine < 50 ? 1f : 0.5f;
-
-					for(String partStr : strs) {
-						FontRenderer fontRenderer = Minecraft.getMinecraft().fontRenderer;
-
-						int screenX = (int) ((event.resolution.getScaledWidth()/(scale*6) - (float) fontRenderer.getStringWidth(partStr) /2));
-						int screenY = (int) (((float) event.resolution.getScaledHeight() /18)/scale) + numLines*18;
-
-						GL11.glPushMatrix();
-						GL11.glScalef(3*scale, 3*scale, 3*scale);
-
-						fontRenderer.drawStringWithShadow(partStr, screenX, screenY, 0xFFFFFF);
-
-						GL11.glPopMatrix();
-						numLines++;
-					}
-				}
-			}
+		if (event.type == ElementType.HOTBAR) {
+			Entity ride = Minecraft.getMinecraft().thePlayer.ridingEntity;
+			if (ride instanceof EntityRocket) rocketHud.render((EntityRocket)ride, event.resolution);
 
 			//Draw the O2 Bar if needed
 			ItemStack chestPiece = Minecraft.getMinecraft().thePlayer.getEquipmentInSlot(3);

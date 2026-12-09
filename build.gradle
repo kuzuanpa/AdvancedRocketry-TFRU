@@ -206,6 +206,13 @@ def dysonSphereGeometryRegression = tasks.register('dysonSphereGeometryRegressio
 }
 tasks.named('check') {dependsOn dysonSphereGeometryRegression}
 
+def spaceFlightDynamicsRegression = tasks.register('spaceFlightDynamicsRegression', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'zmaster587.advancedRocketry.dimension.sim.SpaceFlightDynamicsRegression'
+}
+tasks.named('check') {dependsOn spaceFlightDynamicsRegression}
+
 // Headless export of the same mesh used by the sky and monitor.
 tasks.register('dysonSphereGeometryPreview', JavaExec) {
     dependsOn testClasses

@@ -22,6 +22,10 @@ import net.minecraftforge.common.util.ForgeDirection;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import zmaster587.advancedRocketry.api.AdvancedRocketryItems;
+import zmaster587.advancedRocketry.api.Configuration;
+import zmaster587.advancedRocketry.api.stations.ISpaceObject;
+import zmaster587.advancedRocketry.entity.EntityRocket;
+import zmaster587.advancedRocketry.stations.SpaceObjectManager;
 import zmaster587.advancedRocketry.entity.EntityElevatorCapsule;
 import zmaster587.advancedRocketry.inventory.modules.ModuleStellarBackground;
 import zmaster587.advancedRocketry.item.ItemSpaceElevatorChip;
@@ -175,7 +179,8 @@ public class TileSpaceElevator extends TileMultiPowerConsumer implements ILinkab
 				int i = 1;
 				for( DimensionBlockPosition pos : list) 
 				{
-					button = new ModuleButton(0, i*18, i + BUTTON_ID_OFFSET, pos.toString(), this, zmaster587.advancedRocketry.inventory.TextureResources.buttonGeneric, 256, 18);
+					button = new ModuleButton(0, i*18, i + BUTTON_ID_OFFSET, getDestinationName(pos), this,
+							zmaster587.advancedRocketry.inventory.TextureResources.buttonGeneric, pos.toString(), 256, 18);
 					list2.add(button);
 
 					if(!isDstValid(worldObj, pos, new BlockPosition(xCoord, yCoord, zCoord)))
@@ -188,11 +193,22 @@ public class TileSpaceElevator extends TileMultiPowerConsumer implements ILinkab
 			ModuleContainerPan pan = new ModuleContainerPan(25, 25, list2, new LinkedList<>(), null, 512, 256, 0, -48, 258, 256);
 			modules.add(pan);
 
-			landingPadDisplayText.setText(dimBlockPos != null ? dimBlockPos.toString() : LibVulpes.proxy.getLocalizedString("msg.label.noneSelected"));
+			landingPadDisplayText.setText(getDestinationName(dimBlockPos));
 			modules.add(landingPadDisplayText);
 		}
 
 		return modules;
+	}
+
+	public static String getDestinationName(@Nullable DimensionBlockPosition destination) {
+		if (destination == null || destination.pos == null) return EntityRocket.flightText("noTarget");
+		if (destination.dimid == Configuration.stationDimId) {
+			ISpaceObject station = SpaceObjectManager.getSpaceManager()
+					.getSpaceStationFromBlockCoords(destination.pos.x, destination.pos.z);
+			return station == null ? EntityRocket.flightText("stationUnknown") : EntityRocket.flightText("station", station.getId());
+		}
+		return zmaster587.advancedRocketry.dimension.DimensionManager.getInstance()
+				.getDimensionProperties(destination.dimid).getName();
 	}
 
 	public static boolean isDstValid(World worldObj, @Nullable DimensionBlockPosition pos, BlockPosition myPos) {
@@ -548,7 +564,7 @@ public class TileSpaceElevator extends TileMultiPowerConsumer implements ILinkab
 		else
 			dimBlockPos = null;
 
-		landingPadDisplayText.setText(dimBlockPos != null ? dimBlockPos.toString() : LibVulpes.proxy.getLocalizedString("msg.label.noneSelected"));
+		landingPadDisplayText.setText(getDestinationName(dimBlockPos));
 	}
 
 	@Override

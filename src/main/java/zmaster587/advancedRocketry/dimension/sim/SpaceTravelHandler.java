@@ -104,6 +104,8 @@ public final class SpaceTravelHandler {
 		//on.  Bounce off it rather than eating the rocket or retrying the same failed transfer every tick.
 		if (dimId == SimUniverse.NO_DIMENSION || !DimensionManager.getInstance().canTravelTo(dimId)) {
 			deflect(entity, body);
+			if (entity instanceof EntityRocket)
+				((EntityRocket)entity).sendFlightNotice("msg.flight.noLanding", true, body.getName());
 			return;
 		}
 
@@ -163,7 +165,7 @@ public final class SpaceTravelHandler {
 			return;
 		}
 
-		if (rocket.incrementStrandedTimer() < STRANDED_TIMEOUT) return;
+		if (rocket.tickRescueTimer(STRANDED_TIMEOUT) < STRANDED_TIMEOUT) return;
 
 		rocket.resetStrandedTimer();
 

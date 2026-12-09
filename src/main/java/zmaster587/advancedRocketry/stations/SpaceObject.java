@@ -71,11 +71,8 @@ public class SpaceObject implements ISpaceObject, IPlanetDefiner {
 	}
 
 	public void beginTransition(long time) {
-		if(time > 0)
-			transitionEta = time;
-		
-		//Hack because somehow created ends up being false
-		created = true;
+		transitionEta = time;
+		if (time >= 0) created = true;
 	}
 
 	public long getTransitionTime() {
@@ -490,7 +487,7 @@ public class SpaceObject implements ISpaceObject, IPlanetDefiner {
 	@Override
 	public void setDestOrbitingBody(int id) {
 		destinationDimId = id;
-		if(FMLCommonHandler.instance().getSide().isServer()) {
+		if(FMLCommonHandler.instance().getEffectiveSide().isServer()) {
 			PacketHandler.sendToAll(new PacketStationUpdate(this, PacketStationUpdate.Type.DEST_ORBIT_UPDATE));
 		}
 	}

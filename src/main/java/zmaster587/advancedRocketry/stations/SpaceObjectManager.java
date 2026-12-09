@@ -5,9 +5,11 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.gameevent.TickEvent.PlayerTickEvent;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.util.ChatComponentText;
+import net.minecraft.util.ChatComponentTranslation;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.util.Constants.NBT;
 import zmaster587.advancedRocketry.AdvancedRocketry;
@@ -288,25 +290,28 @@ public class SpaceObjectManager implements ISpaceObjectManager {
 
 	@SubscribeEvent
 	public void onServerTick(TickEvent.ServerTickEvent event) {
-		if(DimensionManager.getWorld(Configuration.stationDimId) == null) return;
-		
+		if (event.phase != TickEvent.Phase.END || DimensionManager.getWorld(Configuration.stationDimId) == null) return;
+
 		long worldTime = DimensionManager.getWorld(Configuration.stationDimId).getTotalWorldTime();
-		//Assuming server
-		//If no dim undergoing transition then nextTransitionTick = -1
-		if((nextStationTransitionTick != -1 && worldTime >= nextStationTransitionTick && spaceStationOrbitMap.get(WARPDIMID) != null) || (nextStationTransitionTick == -1 && spaceStationOrbitMap.get(WARPDIMID) != null && !spaceStationOrbitMap.get(WARPDIMID).isEmpty())) {
-			long newNextTransitionTick = -1;
-			for(ISpaceObject obj : spaceStationOrbitMap.get(WARPDIMID)) {
-				if(obj.getTransitionTime() <= worldTime) {
-					moveStationToBody(obj, obj.getDestOrbitingBody());
-					spaceStationOrbitMap.get(WARPDIMID).remove(obj);
+		List<ISpaceObject> traveling = spaceStationOrbitMap.get(WARPDIMID);
+		if (traveling == null || traveling.isEmpty() || (nextStationTransitionTick >= 0 && worldTime < nextStationTransitionTick))
+			return;
+
+		nextStationTransitionTick = -1;
+		for (ISpaceObject station : new ArrayList<>(traveling)) {
+			long arrival = station.getTransitionTime();
+			if (arrival <= worldTime) {
+				moveStationToBody(station, station.getDestOrbitingBody());
+				for (Object entry : DimensionManager.getWorld(Configuration.stationDimId).playerEntities) {
+					EntityPlayer player = (EntityPlayer)entry;
+					if (getSpaceStationFromBlockCoords((int)player.posX, (int)player.posZ) == station)
+						player.addChatMessage(new ChatComponentTranslation("msg.warpmon.arrival",
+								zmaster587.advancedRocketry.dimension.DimensionManager.getInstance().getDimensionProperties(station.getOrbitingPlanetId()).getName()));
 				}
-				else if(newNextTransitionTick == -1 || obj.getTransitionTime() < newNextTransitionTick)
-					newNextTransitionTick = obj.getTransitionTime();
 			}
-
-			nextStationTransitionTick = newNextTransitionTick;
+			else if (nextStationTransitionTick < 0 || arrival < nextStationTransitionTick)
+				nextStationTransitionTick = arrival;
 		}
-
 	}
 	
 	
@@ -366,6 +371,7 @@ public class SpaceObjectManager implements ISpaceObjectManager {
 		if(!spaceStationOrbitMap.get(dimId).contains(station))
 			spaceStationOrbitMap.get(dimId).add(station);
 		station.setOrbitingBody(dimId);
+		if (dimId != WARPDIMID) station.beginTransition(-1);
 
 		if(update) {
 			//if(FMLCommonHandler.instance().getSide().isServer()) {
@@ -393,16 +399,15 @@ public class SpaceObjectManager implements ISpaceObjectManager {
 			spaceStationOrbitMap.get(WARPDIMID).add(station);
 		station.setOrbitingBody(WARPDIMID);
 
-		//if(FMLCommonHandler.instance().getSide().isServer()) {
-			PacketHandler.sendToAll(new PacketStationUpdate(station, PacketStationUpdate.Type.ORBIT_UPDATE));
-		//}
-		AdvancedRocketry.proxy.fireFogBurst(station);
-
-
+		station.setDestOrbitingBody(dimId);
+		long now = DimensionManager.getWorld(Configuration.stationDimId).getTotalWorldTime();
+		long arrival = now + Math.max(0, (long)(Configuration.travelTimeMultiplier * timeDelta));
+		station.beginTransition(arrival);
+		if (nextStationTransitionTick < 0 || arrival < nextStationTransitionTick) nextStationTransitionTick = arrival;
 		((DimensionProperties)station.getProperties()).setAtmosphereDensityDirect(0);
-		nextStationTransitionTick = (int)(Configuration.travelTimeMultiplier*timeDelta) + DimensionManager.getWorld(Configuration.stationDimId).getTotalWorldTime();
-		station.beginTransition(nextStationTransitionTick);
-		
+
+		PacketHandler.sendToAll(new PacketStationUpdate(station, PacketStationUpdate.Type.ORBIT_UPDATE));
+		AdvancedRocketry.proxy.fireFogBurst(station);
 	}
 
 	public void writeToNBT(NBTTagCompound nbt) {

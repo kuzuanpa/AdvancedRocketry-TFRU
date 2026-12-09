@@ -5,6 +5,8 @@ import cpw.mods.fml.relauncher.SideOnly;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.resources.I18n;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
@@ -15,6 +17,8 @@ import net.minecraft.nbt.NBTTagList;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.ChatComponentText;
+import net.minecraft.util.ChatComponentTranslation;
+import net.minecraft.util.StatCollector;
 import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
@@ -22,6 +26,7 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.util.Constants.NBT;
 import net.minecraftforge.common.util.ForgeDirection;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.lwjgl.opengl.GL11;
 import zmaster587.advancedRocketry.AdvancedRocketry;
 import zmaster587.advancedRocketry.api.*;
@@ -39,6 +44,7 @@ import zmaster587.advancedRocketry.dimension.DimensionManager;
 import zmaster587.advancedRocketry.dimension.DimensionProperties;
 import zmaster587.advancedRocketry.dimension.sim.SimScale;
 import zmaster587.advancedRocketry.dimension.sim.SimUniverse;
+import zmaster587.advancedRocketry.dimension.sim.SpaceFlightDynamics;
 import zmaster587.advancedRocketry.event.PlanetEventHandler;
 import zmaster587.advancedRocketry.inventory.IPlanetDefiner;
 import zmaster587.advancedRocketry.inventory.TextureResources;
@@ -58,7 +64,6 @@ import zmaster587.advancedRocketry.util.StorageChunk;
 import zmaster587.advancedRocketry.util.TeleportHelper;
 import zmaster587.libVulpes.LibVulpes;
 import zmaster587.libVulpes.api.IDismountHandler;
-import zmaster587.libVulpes.client.util.ProgressBarImage;
 import zmaster587.libVulpes.gui.CommonResources;
 import zmaster587.libVulpes.interfaces.INetworkEntity;
 import zmaster587.libVulpes.inventory.GuiHandler;
@@ -92,11 +97,20 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 	private int currentStageLevel;
 	/**True while the structure thread still owes us a layout for this rocket*/
 	private boolean stagesPending;
-	private String errorStr;
-	private long lastErrorTime = Long.MIN_VALUE;
-	private static final long ERROR_DISPLAY_TIME = 100;
+	private String flightNotice = "";
+	private boolean flightWarning;
+	private long flightNoticeUntil;
+	private int descentTicksRemaining = DESCENT_TIMER;
+	private static final int FLIGHT_NOTICE_TICKS = 100;
+	private static final int DESCENT_SECONDS = 19;
+	private static final int PROPULSION = 20;
+	private static final int SPACE_VELOCITY_X = 21;
+	private static final int SPACE_VELOCITY_Y = 22;
+	private static final int SPACE_VELOCITY_Z = 23;
+	private static final int RESCUE_SECONDS = 24;
+	private static final byte COASTING = 0, THRUSTING = 1, BRAKING = 2;
 	private static final int DESCENT_TIMER = 500;
-	/** Per axis speed cap in blocks a tick, and the raised cap a warp core buys in open space */
+	/** Speed caps in blocks per tick. */
 	private static final double BASE_MAX_SPEED = 1.0D;
 	private static final double WARP_MAX_SPEED = 8.0D;
 	/** Fuel per block jumped.  One fuel tank holds 500, so a full tank is worth about 2000 blocks of warp. */
@@ -115,10 +129,9 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 	protected long lastWorldTickTicked;
 
 	private SatelliteBase satallite;
-	protected int destinationDimId;
+	protected int destinationDimId = -1;
 	//Offset for buttons linking to the tileEntityGrid
 	private final int tilebuttonOffset = 3;
-	private int autoDescendTimer;
 	/** Ticks spent adrift in space with no fuel; drives the rescue in SpaceTravelHandler */
 	private int strandedTicks;
 	private WeakReference<Entity>[] mountedEntities;
@@ -158,7 +171,6 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		mountedEntities = new WeakReference[stats.getNumPassengerSeats()];
 
 		lastWorldTickTicked = p_i1582_1_.getTotalWorldTime();
-		autoDescendTimer = 5000;
 		landingPadDisplayText = new ModuleText(256, 16, "", 0x00FF00, 2f);
 		landingPadDisplayText.setColor(0x00ff00);
 	}
@@ -177,7 +189,6 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		isInFlight = false;
 		mountedEntities = new WeakReference[stats.getNumPassengerSeats()];
 		lastWorldTickTicked = world.getTotalWorldTime();
-		autoDescendTimer = 5000;
 		landingPadDisplayText = new ModuleText(256, 16, "", 0x00FF00, 2f);
 		landingPadDisplayText.setColor(0x00ff00);
 	}
@@ -238,102 +249,124 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 	
 	@Override
 	public String getTextOverlay() {
-
-		if(this.worldObj.getTotalWorldTime() < this.lastErrorTime + ERROR_DISPLAY_TIME)
-			return errorStr;
-
-		//Out in open space the only thing worth showing is where to steer
-		if(this.worldObj.provider.dimensionId == spaceDimId)
-			return getNavigationOverlay();
-
-		//Get destination string
-		String displayStr = LibVulpes.proxy.getLocalizedString("msg.na");
-		if(storage != null) {
-			int dimid = storage.getDestinationDimId(this.worldObj.provider.dimensionId, (int)posX, (int)posZ);
-
-			if(dimid == Configuration.stationDimId) {
-				Vector3F<Float> vec = storage.getDestinationCoordinates(dimid, false);
-				if(vec != null) {
-
-					ISpaceObject obj = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords((int)((float)vec.x),(int)((float)vec.x));
-
-					if(obj != null) {
-						displayStr =  LibVulpes.proxy.getLocalizedString("msg.entity.rocket.station") + obj.getId();
-						TileGuidanceComputer computer = storage.getGuidanceComputer();
-						StationLandingLocation location = computer == null ? null : computer.getLandingLocation(obj.getId());
-
-						if(location != null) {
-							displayStr = displayStr + "\n" + LibVulpes.proxy.getLocalizedString("msg.entity.rocket.pad") + location;
-						}
-					}
-				}
-			}
-			else if(dimid != -1 && dimid != SpaceObjectManager.WARPDIMID) {
-				displayStr = DimensionManager.getInstance().getDimensionProperties(dimid).getName();
-			}
+		if (isInSpace()) {
+			SimUniverse.SimBody target = getNavigationTarget();
+			String propulsion = isBraking() ? "braking" : areEnginesRunning() ? "thrusting" : "coasting";
+			return flightText("phase.cruise") + "  ·  " + flightText(propulsion) + "\n"
+					+ (target == null ? flightText("noTarget") : flightText("target", target.getName()));
 		}
 
-		if(isInOrbit() && !isInFlight())
-			return LibVulpes.proxy.getLocalizedString("msg.entity.rocket.descend.1") + "\n" + LibVulpes.proxy.getLocalizedString("msg.entity.rocket.descend.2") + ((DESCENT_TIMER - this.ticksExisted)/20);
-		else if(!isInFlight())
-			return LibVulpes.proxy.getLocalizedString("msg.entity.rocket.ascend.1") + "\n" + LibVulpes.proxy.getLocalizedString("msg.entity.rocket.ascend.2") + displayStr;
+		if (isInOrbit()) {
+			String arrival = flightText("arrivedAt", getCurrentLocationName());
+			if (isInFlight()) return flightText("phase.descent") + "\n" + arrival;
+			return flightText("phase.orbit") + "\n" + arrival + "\n"
+					+ flightText("descend", dataWatcher.getWatchableObjectInt(DESCENT_SECONDS));
+		}
 
-		return super.getTextOverlay();
+		if (isInFlight()) {
+			String ascent = hasPropellant() ? "phase.ascent" : "phase.engineOut";
+			return flightText(ascent) + "\n" + flightText("target", getDestinationName(destinationDimId));
+		}
+
+		int destination = getGuidanceDestination();
+		String problem = getLaunchProblem(destination);
+		return flightText(problem == null ? "phase.ready" : "phase.preflight")
+				+ "\n" + flightText("target", getDestinationName(destination))
+				+ "\n" + (problem == null ? flightText("launch") : StatCollector.translateToLocal(problem));
 	}
 
-	/**
-	 * Name, range and heading of the nearest body, plus whatever the pilot has under the crosshair.  Without this
-	 * there is nothing to navigate by in the space dimension - the bodies are painted onto the skybox and give no
-	 * parallax to steer with.
-	 */
-	private String getNavigationOverlay() {
-		SimUniverse.SimBody target = SimUniverse.getInstance().findNearest(posX, posY, posZ);
-		if(target == null) return LibVulpes.proxy.getLocalizedString("msg.entity.rocket.nonav");
+	public static String flightText(String key, Object... args) {
+		return StatCollector.translateToLocalFormatted("msg.flight." + key, args);
+	}
 
-		double dx = target.x - posX;
-		double dy = target.y - posY;
-		double dz = target.z - posZ;
-		double dist = Math.sqrt(dx*dx + dy*dy + dz*dz);
+	public boolean isInSpace() {
+		return worldObj.provider.dimensionId == spaceDimId;
+	}
 
-		//How far off the pilot's line of sight the target sits, so "0" means dead ahead
-		Vec3 look = this.riddenByEntity != null ? this.riddenByEntity.getLookVec() : Vec3.createVectorHelper(0, 0, 1);
-		double dot = (look.xCoord*dx + look.yCoord*dy + look.zCoord*dz) / Math.max(1.0E-4D, dist);
-		int offBy = (int) Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, dot))));
+	public int getGuidanceDestination() {
+		return storage == null ? -1 : storage.getDestinationDimId(worldObj.provider.dimensionId, (int)posX, (int)posZ);
+	}
 
-		String name = target.getName();
-		if(name == null || name.isEmpty()) name = LibVulpes.proxy.getLocalizedString("msg.na");
+	@Nullable
+	public SimUniverse.SimBody getNavigationTarget() {
+		int destination = getGuidanceDestination();
+		return getNavigationTarget(destination == -1 ? destinationDimId : destination);
+	}
 
-		String overlay = LibVulpes.proxy.getLocalizedString("msg.entity.rocket.nav") + " " + name
-				+ "\n" + LibVulpes.proxy.getLocalizedString("msg.entity.rocket.range") + " " + (int) dist
-				+ " / " + LibVulpes.proxy.getLocalizedString("msg.entity.rocket.bearing") + " " + offBy + "°";
+	@Nullable
+	private SimUniverse.SimBody getNavigationTarget(int destination) {
+		if (destination == -1 || destination == spaceDimId || destination == Configuration.stationDimId) return null;
+		SimUniverse.SimBody body = SimUniverse.getInstance(worldObj.isRemote).getBodyForDim(destination);
+		return body != null && body.getLandingDimId() == destination ? body : null;
+	}
 
-		//Name whatever is under the crosshair, which is usually not the nearest body.  Appended rather than
-		//prepended: it comes and goes as the pilot turns, and the lines above should not jump around with it.
-		SimUniverse.SimBody sighted = SimUniverse.getInstance().findLookingAt(posX, posY, posZ,
+	@Nullable
+	public SimUniverse.SimBody getSightedBody(Vec3 look) {
+		return SimUniverse.getInstance(worldObj.isRemote).findLookingAt(posX, posY, posZ,
 				look.xCoord, look.yCoord, look.zCoord, SIGHT_CONE);
-
-		if(sighted != null) {
-			String sightedName = sighted.getName();
-			if(sightedName == null || sightedName.isEmpty()) sightedName = LibVulpes.proxy.getLocalizedString("msg.na");
-
-			overlay = overlay + "\n" + LibVulpes.proxy.getLocalizedString("msg.entity.rocket.sighted") + " " + sightedName;
-		}
-
-		return overlay;
 	}
 
-	/**
-	 * Shows an error on the pilot's HUD.  errorStr is not a synced field, so a failure raised on the server has
-	 * to be pushed to whoever is aboard.
-	 */
-	private void setError(String error) {
-		this.errorStr = error;
-		this.lastErrorTime = this.worldObj.getTotalWorldTime();
+	private String getCurrentLocationName() {
+		if (worldObj.provider.dimensionId == Configuration.stationDimId) {
+			ISpaceObject station = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords((int)posX, (int)posZ);
+			return station == null ? flightText("stationUnknown") : flightText("station", station.getId());
+		}
+		return DimensionManager.getInstance().getDimensionProperties(worldObj.provider.dimensionId).getName();
+	}
 
-		if(!worldObj.isRemote && riddenByEntity instanceof EntityPlayer) {
+	private void sendTouchdownNotice() {
+		if (worldObj.provider.dimensionId == Configuration.stationDimId) {
+			ISpaceObject station = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords((int)posX, (int)posZ);
+			if (station != null) sendFlightNotice("msg.flight.touchdownStation", false, Integer.toString(station.getId()));
+			else sendFlightNotice("msg.flight.touchdown", false, getCurrentLocationName());
+		}
+		else sendFlightNotice("msg.flight.touchdown", false, getCurrentLocationName());
+	}
+
+	private String getDestinationName(int destination) {
+		if (destination == -1) return flightText("noTarget");
+		if (destination != Configuration.stationDimId) {
+			DimensionManager dimensions = DimensionManager.getInstance();
+			return destination == 0 || dimensions.isDimensionCreated(destination)
+					? dimensions.getDimensionProperties(destination).getName() : flightText("dimension", destination);
+		}
+		ISpaceObject station = getDestinationStation();
+		if (station == null) return flightText("stationUnknown");
+		String name = flightText("station", station.getId());
+		TileGuidanceComputer computer = storage.getGuidanceComputer();
+		StationLandingLocation pad = computer == null ? null : computer.getLandingLocation(station.getId());
+		return pad == null ? name : flightText("stationPad", name, pad.toString());
+	}
+
+	@Nullable
+	private ISpaceObject getDestinationStation() {
+		if (storage == null) return null;
+		Vector3F<Float> location = storage.getDestinationCoordinates(Configuration.stationDimId, false);
+		return location == null ? null : SpaceObjectManager.getSpaceManager()
+				.getSpaceStationFromBlockCoords(location.x.intValue(), location.z.intValue());
+	}
+
+	public String getFlightNotice() {
+		return worldObj.getTotalWorldTime() < flightNoticeUntil ? flightNotice : "";
+	}
+
+	public boolean isFlightWarning() {
+		return flightWarning;
+	}
+
+	public void sendFlightNotice(String key, boolean warning, String... args) {
+		if (worldObj.isRemote) {
+			flightNotice = StatCollector.translateToLocalFormatted(key, (Object[])args);
+			flightWarning = warning;
+			flightNoticeUntil = worldObj.getTotalWorldTime() + FLIGHT_NOTICE_TICKS;
+		}
+		else if (riddenByEntity instanceof EntityPlayerMP) {
 			NBTTagCompound nbt = new NBTTagCompound();
-			nbt.setString("error", error);
-			PacketHandler.sendToPlayer(new PacketEntity(this, (byte)PacketType.SHOW_ERROR.ordinal(), nbt), (EntityPlayer)riddenByEntity);
+			nbt.setString("noticeKey", key);
+			nbt.setBoolean("warning", warning);
+			nbt.setInteger("argCount", args.length);
+			for (int i = 0; i < args.length; i++) nbt.setString("arg" + i, args[i]);
+			PacketHandler.sendToPlayer(new PacketEntity(this, (byte)PacketType.SHOW_ERROR.ordinal(), nbt), (EntityPlayerMP)riddenByEntity);
 		}
 	}
 
@@ -355,7 +388,7 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 	 * @param amt sets the amount of fuel in the rocket
 	 */
 	public void setFuelAmount(int amt) {
-		dataWatcher.updateObject(17, amt);
+		dataWatcher.updateObject(17, Math.max(0, amt));
 	}
 
 	/**
@@ -424,6 +457,12 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		this.dataWatcher.addObject(16, isInFlight ? (byte) 1 : (byte) 0);
 		this.dataWatcher.addObject(17, 0);
 		this.dataWatcher.addObject(18, isInOrbit ? (byte) 1 : (byte) 0);
+		this.dataWatcher.addObject(DESCENT_SECONDS, DESCENT_TIMER / 20);
+		this.dataWatcher.addObject(PROPULSION, COASTING);
+		this.dataWatcher.addObject(SPACE_VELOCITY_X, 0f);
+		this.dataWatcher.addObject(SPACE_VELOCITY_Y, 0f);
+		this.dataWatcher.addObject(SPACE_VELOCITY_Z, 0f);
+		this.dataWatcher.addObject(RESCUE_SECONDS, 0);
 	}
 
 	//Set the size and position of the rocket from storage
@@ -529,30 +568,75 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 	}
 
 
+	private boolean hasPropellant() {
+		return !Configuration.rocketRequireFuel || getFuelAmount() > 0;
+	}
+
 	public boolean isBurningFuel() {
-		return (getFuelAmount() > 0 || !Configuration.rocketRequireFuel) && (!(this.riddenByEntity instanceof EntityPlayer) || !isInOrbit() || ((EntityPlayer)this.riddenByEntity).moveForward > 0);
+		return hasPropellant() && (!(riddenByEntity instanceof EntityPlayer) || !isInOrbit()
+				|| ((EntityPlayer)riddenByEntity).moveForward > 0);
 	}
 
 	public boolean isDescentPhase() {
-		//Nothing to descend to in open space, and bodies there can sit at any altitude
-		if(worldObj.provider.dimensionId == spaceDimId) return false;
-		return Configuration.automaticRetroRockets && isInOrbit() && this.posY < 300 && (this.motionY < -0.4f || worldObj.isRemote);
+		return !isInSpace() && Configuration.automaticRetroRockets && isInOrbit()
+				&& posY < 300 && (motionY < -0.4f || worldObj.isRemote);
 	}
 
 	public boolean areEnginesRunning() {
-		return (this.motionY > 0 || isDescentPhase());
+		if (!isInFlight()) return false;
+		if (isInSpace()) return dataWatcher.getWatchableObjectByte(PROPULSION) != COASTING;
+		return isBurningFuel() || isDescentPhase();
 	}
 
-	/**
-	 * Speed cap per axis, in blocks a tick.  A warp core raises it, which is what makes crossing between star
-	 * systems a couple of minutes rather than the best part of an hour.
-	 */
+	public boolean isBraking() {
+		return isInSpace() && dataWatcher.getWatchableObjectByte(PROPULSION) == BRAKING;
+	}
+
+	public Vec3 getSpaceVelocity() {
+		if (!worldObj.isRemote) return Vec3.createVectorHelper(motionX, motionY, motionZ);
+		return Vec3.createVectorHelper(dataWatcher.getWatchableObjectFloat(SPACE_VELOCITY_X),
+				dataWatcher.getWatchableObjectFloat(SPACE_VELOCITY_Y), dataWatcher.getWatchableObjectFloat(SPACE_VELOCITY_Z));
+	}
+
+	private void syncSpaceVelocity() {
+		dataWatcher.updateObject(SPACE_VELOCITY_X, (float)motionX);
+		dataWatcher.updateObject(SPACE_VELOCITY_Y, (float)motionY);
+		dataWatcher.updateObject(SPACE_VELOCITY_Z, (float)motionZ);
+	}
+
 	public double getMaxSpeed() {
-		if(worldObj.provider.dimensionId == spaceDimId && storage != null && storage.hasWarpCore())
-			return WARP_MAX_SPEED;
-		return BASE_MAX_SPEED;
+		return isInSpace() && storage != null && storage.hasWarpCore() ? WARP_MAX_SPEED : BASE_MAX_SPEED;
 	}
 
+	private byte applySpaceThrust() {
+		if (!(riddenByEntity instanceof EntityPlayer) || !hasPropellant()) return COASTING;
+
+		EntityPlayer pilot = (EntityPlayer)riddenByEntity;
+		Vec3 velocity = getSpaceVelocity();
+		byte propulsion;
+		Vec3 next;
+		if (pilot.moveForward > 0) {
+			next = SpaceFlightDynamics.thrust(velocity, pilot.getLookVec(), getMaxSpeed());
+			propulsion = THRUSTING;
+		}
+		else if (pilot.moveForward < 0 && velocity.dotProduct(velocity) > 0) {
+			next = SpaceFlightDynamics.brake(velocity);
+			propulsion = BRAKING;
+		}
+		else return COASTING;
+
+		motionX = next.xCoord;
+		motionY = next.yCoord;
+		motionZ = next.zCoord;
+		return propulsion;
+	}
+
+	private void burnFuel() {
+		if (!Configuration.rocketRequireFuel) return;
+		float gravity = Configuration.gravityAffectsFuel
+				? DimensionManager.getInstance().getDimensionProperties(worldObj.provider.dimensionId).getGravitationalMultiplier() : 1f;
+		setFuelAmount((int)(getFuelAmount() - stats.getFuelRate(FuelType.LIQUID) * gravity));
+	}
 
 	@Override
 	public void onUpdate() {
@@ -578,8 +662,14 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			LibVulpes.proxy.playSound(new SoundRocketEngine( TextureResources.sndCombustionRocket,this));
 		}
 
-		if(this.ticksExisted > DESCENT_TIMER && isInOrbit() && !isInFlight())
-			setInFlight(true);
+		if (!worldObj.isRemote && !isInSpace()) {
+			if (isInOrbit() && !isInFlight()) {
+				if (descentTicksRemaining > 0) descentTicksRemaining--;
+				dataWatcher.updateObject(DESCENT_SECONDS, (descentTicksRemaining + 19) / 20);
+				if (descentTicksRemaining == 0) setInFlight(true);
+			}
+			else descentTicksRemaining = DESCENT_TIMER;
+		}
 
 		//Hackish crap to make clients mount entities immediately after server transfer and fire events
 		if(!worldObj.isRemote && (this.isInFlight() || this.isInOrbit()) && this.ticksExisted == 20) {
@@ -594,28 +684,40 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 
 
 		if(isInFlight()) {
-			boolean burningFuel = isBurningFuel();
+			boolean inSpace = isInSpace();
+			if (inSpace && !worldObj.isRemote) {
+				byte propulsion = applySpaceThrust();
+				dataWatcher.updateObject(PROPULSION, propulsion);
+				if (propulsion != COASTING) burnFuel();
+			}
+			boolean burningFuel = !inSpace && isBurningFuel();
 
 			boolean descentPhase = isDescentPhase();
 
 			//Drop spent stages on the way up only, a rocket coming back down has nothing left to shed
 			if(!worldObj.isRemote && !isInOrbit()) separateSpentStages();
 
-			if(burningFuel || descentPhase) {
-				//Burn the rocket fuel
-				if(!worldObj.isRemote && !descentPhase) setFuelAmount((int) (getFuelAmount() - stats.getFuelRate(FuelType.LIQUID)*(Configuration.gravityAffectsFuel ? DimensionManager.getInstance().getDimensionProperties(worldObj.provider.dimensionId).getGravitationalMultiplier() : 1f)));
+			if (burningFuel || descentPhase || (inSpace && areEnginesRunning())) {
+				if (!worldObj.isRemote && !inSpace && !descentPhase) burnFuel();
 
 				//Spawn in the particle effects for the engines
 				if(worldObj.isRemote && Minecraft.getMinecraft().gameSettings.particleSetting < 2 && areEnginesRunning()) {
+					Vec3 exhaust = Vec3.createVectorHelper(0, -1, 0);
+					if (inSpace && isBraking()) exhaust = getSpaceVelocity().normalize();
+					else if (inSpace && riddenByEntity != null) {
+						Vec3 look = riddenByEntity.getLookVec();
+						exhaust = Vec3.createVectorHelper(-look.xCoord, -look.yCoord, -look.zCoord);
+					}
 					int engineNum = 0;
 					for(Vector3F<Float> vec : stats.getEngineLocations()) {
 
 						AtmosphereHandler handler;
 						//Cycle through engines outputting smoke, increases performance with craft with large number of engines
-						if(worldObj.getTotalWorldTime() % 10 == 0 && (engineNum < 8 || ((worldObj.getTotalWorldTime()/10) % Math.max((stats.getEngineLocations().size()/8),1)) == (engineNum/8)) && ( (handler = AtmosphereHandler.getOxygenHandler(worldObj.provider.dimensionId)) == null  || handler.getAtmosphereType(this).allowsCombustion()) )
+						if(!inSpace && worldObj.getTotalWorldTime() % 10 == 0 && (engineNum < 8 || ((worldObj.getTotalWorldTime()/10) % Math.max((stats.getEngineLocations().size()/8),1)) == (engineNum/8)) && ( (handler = AtmosphereHandler.getOxygenHandler(worldObj.provider.dimensionId)) == null  || handler.getAtmosphereType(this).allowsCombustion()) )
 							AdvancedRocketry.proxy.spawnParticle("rocketSmoke", worldObj, this.posX + vec.x, this.posY + vec.y - 4.75, this.posZ +vec.z,0,0,0);
 
-						AdvancedRocketry.proxy.spawnParticle("rocketFlame", worldObj, this.posX + vec.x, this.posY + vec.y - 0.75, this.posZ +vec.z,(this.rand.nextFloat() - 0.5f)/8f,-.75 ,(this.rand.nextFloat() - 0.5f)/8f);
+						AdvancedRocketry.proxy.spawnParticle("rocketFlame", worldObj, this.posX + vec.x, this.posY + vec.y - 0.75, this.posZ +vec.z,exhaust.xCoord * 0.75 + (this.rand.nextFloat() - 0.5f)/8f,
+								exhaust.yCoord * 0.75, exhaust.zCoord * 0.75 + (this.rand.nextFloat() - 0.5f)/8f);
 
 
 						engineNum++;
@@ -628,9 +730,8 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 				player.fallDistance = 0;
 				this.fallDistance = 0;
 
-				//Thrust along the pilot's line of sight.  In space this is the only way to move at all; over a
-				//planet it doubles as the retro burn.
-				if(isInOrbit() && (burningFuel || descentPhase)) {
+				// Keep the existing flight controls during atmospheric descent.
+				if(!inSpace && isInOrbit() && (burningFuel || descentPhase)) {
 					float vel =  player.moveForward/100F;
 					Vec3 look = player.getLook(0.01F);
 					double precision = 100.0D; // 保留两位小数
@@ -657,15 +758,15 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			}
 			//If out of fuel or descending then accelerate downwards
 			if(isInOrbit() || !burningFuel) {
-				if(this.worldObj.provider.dimensionId != spaceDimId) this.motionY = Math.min(this.motionY - 0.1, 1);
+				if (!inSpace) this.motionY = Math.min(this.motionY - 0.1, 1);
 			} else
 				this.motionY += stats.getAcceleration() * deltaTime;
 
 			if(!worldObj.isRemote) {
-				boolean inSpace = this.worldObj.provider.dimensionId == spaceDimId;
 				double lastPosY = this.posY;
 				double prevMotion = this.motionY;
 				this.moveEntity(this.motionX, prevMotion, this.motionZ);
+				if (inSpace) syncSpaceVelocity();
 
 				//Check to see if it's landed.  There is no ground in space, and coasting there must not be
 				//mistaken for a touchdown.
@@ -675,12 +776,17 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 					MinecraftForge.EVENT_BUS.post(new RocketEvent.RocketLandedEvent(this));
 					this.setInFlight(false);
 					this.setInOrbit(false);
+					sendTouchdownNotice();
 				}
 				if(!inSpace && !isInOrbit() && (this.posY > Configuration.orbit)) {
 					onOrbitReached();
 				}
 
 				if(this.posY < 0 && !inSpace) onRockedFallsOutOfWorld();
+			}
+			else if (inSpace) {
+				Vec3 velocity = getSpaceVelocity();
+				this.moveEntity(velocity.xCoord, velocity.yCoord, velocity.zCoord);
 			}
 			else this.moveEntity(this.motionX, this.motionY, this.motionZ);
 		}
@@ -810,7 +916,7 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 
 		//Head away in whatever direction the pilot is facing, so the launch heading means something.  The sim
 		//picks the actual spot: just outside the capture sphere and clear of anything else nearby.
-		float yaw = (float) Math.toRadians(this.rotationYaw);
+		float yaw = (float)Math.toRadians(riddenByEntity == null ? rotationYaw : riddenByEntity.rotationYaw);
 		double[] dest = SimUniverse.getInstance().findClearSpot(body, -Math.sin(yaw), Math.cos(yaw));
 
 		//Inherit the body's orbital motion so the rocket keeps station with it instead of being left behind.
@@ -833,6 +939,7 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		Vector3F<Float> dest = storage == null ? null : storage.getDestinationCoordinates(dimId, true);
 
 		destinationDimId = dimId;
+		descentTicksRemaining = DESCENT_TIMER;
 		setInOrbit(true);
 		setInFlight(false);
 		this.motionX = 0;
@@ -849,7 +956,12 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			z = dest.z;
 		}
 		else {
-			ChunkCoordinates spawn = worldObj.getSpawnPoint();
+			World targetWorld = net.minecraftforge.common.DimensionManager.getWorld(dimId);
+			if (targetWorld == null) {
+				net.minecraftforge.common.DimensionManager.initDimension(dimId);
+				targetWorld = net.minecraftforge.common.DimensionManager.getWorld(dimId);
+			}
+			ChunkCoordinates spawn = targetWorld == null ? worldObj.getSpawnPoint() : targetWorld.getSpawnPoint();
 			x = spawn.posX;
 			z = spawn.posZ;
 		}
@@ -861,69 +973,67 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		return lastDimensionFrom;
 	}
 
-	public int incrementStrandedTimer() {
-		return ++strandedTicks;
+	public int tickRescueTimer(int timeout) {
+		strandedTicks++;
+		dataWatcher.updateObject(RESCUE_SECONDS, (Math.max(0, timeout - strandedTicks) + 19) / 20);
+		return strandedTicks;
+	}
+
+	public int getRescueSeconds() {
+		return dataWatcher.getWatchableObjectInt(RESCUE_SECONDS);
 	}
 
 	public void resetStrandedTimer() {
 		strandedTicks = 0;
+		dataWatcher.updateObject(RESCUE_SECONDS, 0);
+	}
+
+	public int getWarpFuelCost(SimUniverse.SimBody target) {
+		if (!Configuration.rocketRequireFuel) return 0;
+		return (int)Math.ceil(target.distanceTo(posX, posY, posZ) * WARP_FUEL_PER_BLOCK);
+	}
+
+	@Nullable
+	private String getWarpProblem(@Nullable SimUniverse.SimBody target, int cost) {
+		if (!isInSpace() || !isInFlight()) return "error.rocket.warpNotInSpace";
+		if (storage == null || !storage.hasWarpCore()) return "error.flight.noWarpCore";
+		if (target == null || !DimensionManager.getInstance().canTravelTo(target.getLandingDimId()))
+			return "error.flight.noWarpTarget";
+		return getFuelAmount() < cost ? "error.flight.warpFuel" : null;
 	}
 
 	/**
-	 * Warp jump: crosses the space dimension in one step and arrives just outside the target body, from where the
-	 * pilot still has to fly in and descend.  This is what a warp core is for - flying between star systems at
-	 * the impulse speed cap would take most of an hour.
-	 *
-	 * @param dimID dimension of the body to jump to
-	 * @param distance range the client thought it was asking for; recomputed here before charging for it
+	 * Jumps to the approach side of the plotted body. Cost and eligibility are evaluated on the server.
 	 */
 	@Override
 	public void travelTo(int dimID, int distance) {
-		if(worldObj.isRemote) return;
+		if (worldObj.isRemote) return;
 
-		if(worldObj.provider.dimensionId != spaceDimId) {
-			setError(LibVulpes.proxy.getLocalizedString("error.rocket.warpNotInSpace"));
+		SimUniverse.SimBody target = getNavigationTarget();
+		if (target != null && target.getLandingDimId() != dimID) target = null;
+		int cost = target == null ? 0 : getWarpFuelCost(target);
+		String problem = getWarpProblem(target, cost);
+		if (problem != null) {
+			sendFlightNotice(problem, true, Integer.toString(cost), Integer.toString(getFuelAmount()));
 			return;
 		}
 
-		if(storage == null || !storage.hasWarpCore()) {
-			setError(LibVulpes.proxy.getLocalizedString("error.rocket.needWarpCore"));
-			return;
-		}
+		double[] dest = SimUniverse.getInstance(false).findClearSpot(target, posX - target.x, posZ - target.z);
+		setFuelAmount(getFuelAmount() - cost);
+		motionX = target.getVelX();
+		motionY = target.getVelY();
+		motionZ = target.getVelZ();
+		syncSpaceVelocity();
+		dataWatcher.updateObject(PROPULSION, COASTING);
+		velocityChanged = true;
 
-		SimUniverse.SimBody target = SimUniverse.getInstance().getBodyForDim(dimID);
-		if(target == null) {
-			setError(LibVulpes.proxy.getLocalizedString("error.rocket.destinationNotExist"));
-			return;
-		}
-
-		double range = target.distanceTo(posX, posY, posZ);
-		int cost = (int) Math.ceil(range * WARP_FUEL_PER_BLOCK);
-
-		if(Configuration.rocketRequireFuel && getFuelAmount() < cost) {
-			setError(LibVulpes.proxy.getLocalizedString("error.rocket.notEnoughFuel") + cost);
-			return;
-		}
-
-		if(Configuration.rocketRequireFuel) setFuelAmount(getFuelAmount() - cost);
-
-		//Match the target's orbital motion, otherwise it drifts out from under us while we close in
-		this.motionX = target.getVelX();
-		this.motionY = target.getVelY();
-		this.motionZ = target.getVelZ();
-		this.velocityChanged = true;
-
-		//Arrive on the side we approached from, outside the capture sphere, so the pilot still makes the approach
-		double[] dest = SimUniverse.getInstance().findClearSpot(target, posX - target.x, posZ - target.z);
-		//setLocationAndAngles rather than setPosition: prevPos has to move too, or the capture sweep next tick
-		//traces a line all the way back from where we jumped and lands us on something en route
+		// Reset the position history so capture never traces back along the jump.
 		setLocationAndAngles(dest[0], dest[1], dest[2], rotationYaw, rotationPitch);
-
-		//Bring the passengers along; the rocket carries them but the client needs telling where they now are
-		if(this.riddenByEntity instanceof EntityPlayerMP)
-			((EntityPlayerMP) this.riddenByEntity).playerNetServerHandler.setPlayerLocation(posX, posY, posZ, riddenByEntity.rotationYaw, riddenByEntity.rotationPitch);
-
-		PacketHandler.sendToPlayersTrackingEntity(new PacketEntity(this, (byte)PacketType.ROCKET_LAND_EVENT.ordinal()), this);
+		if (riddenByEntity instanceof EntityPlayerMP) {
+			EntityPlayerMP pilot = (EntityPlayerMP)riddenByEntity;
+			pilot.playerNetServerHandler.setPlayerLocation(posX, posY, posZ, pilot.rotationYaw, pilot.rotationPitch);
+		}
+		sendFlightNotice("msg.flight.warpArrival", false, target.getName());
 	}
 	private void unpackSatellites() {
 		List<TileSatelliteHatch> satelliteHatches = storage.getSatelliteHatches();
@@ -978,87 +1088,72 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		}
 	}
 
+	@Nullable
+	private String getLaunchProblem(int destination) {
+		if (storage == null) return "error.flight.loading";
+		DimensionManager dimensions = DimensionManager.getInstance();
+		boolean payloadOnly = destination == -1 && !stats.hasSeat() && !storage.getSatelliteHatches().isEmpty();
+		if (destination == -1 && !payloadOnly)
+			return storage.getGuidanceComputer() == null ? "error.rocket.noComputer" : "error.flight.noTarget";
+		if (!payloadOnly && !dimensions.canTravelTo(destination)) return "error.flight.unreachable";
+
+		int finalDestination = destination;
+		if (destination == Configuration.stationDimId) {
+			ISpaceObject station = getDestinationStation();
+			if (station == null) return "error.flight.stationMissing";
+			finalDestination = station.getOrbitingPlanetId();
+			if (finalDestination == SpaceObjectManager.WARPDIMID) return "error.flight.stationInTransit";
+		}
+
+		int origin = worldObj.provider.dimensionId;
+		if (origin == Configuration.stationDimId) {
+			ISpaceObject station = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords((int)posX, (int)posZ);
+			if (station == null) return "error.flight.stationMissing";
+			origin = station.getOrbitingPlanetId();
+			if (origin == SpaceObjectManager.WARPDIMID) return "error.flight.stationInTransit";
+		}
+
+		if (!payloadOnly) {
+			boolean sameStar = dimensions.getDimensionProperties(finalDestination).getStarId()
+					== dimensions.getDimensionProperties(origin).getStarId();
+			if (stats.hasSeat()) {
+				if (!sameStar && !storage.hasWarpCore()) return "error.rocket.needWarpCore";
+				if (!dimensions.isDimensionCreated(destination) && destination != 0) return "error.flight.unreachable";
+			}
+			else if (!sameStar || !dimensions.areDimensionsInSamePlanetMoonSystem(finalDestination, origin))
+				return "error.rocket.notSameSystem";
+		}
+
+		if (!hasPropellant()) return "error.flight.noFuel";
+		return null;
+	}
+
 	@Override
 	public void launch() {
-
-		if(isInFlight())
-			return;
-
-		if(isInOrbit()) {
+		if (isInFlight()) return;
+		if (isInOrbit()) {
 			setInFlight(true);
 			return;
 		}
 
-		//Get destination dimid and lock the computer
-		//TODO: lock the computer
-		destinationDimId = storage.getDestinationDimId(worldObj.provider.dimensionId, (int)this.posX, (int)this.posZ);
-
-		//TODO: make sure this doesn't break asteroid mining
-		if(!(DimensionManager.getInstance().canTravelTo(destinationDimId) || (destinationDimId == -1 && !storage.getSatelliteHatches().isEmpty()))) {
-			setError(LibVulpes.proxy.getLocalizedString("error.rocket.cannotGetThere"));
+		int destination = getGuidanceDestination();
+		String problem = getLaunchProblem(destination);
+		if (problem != null) {
+			sendFlightNotice(problem, true);
 			return;
 		}
 
-		int finalDest = destinationDimId;
-		if(destinationDimId == Configuration.stationDimId) {
-			ISpaceObject obj = null;
-			Vector3F<Float> vec = storage.getDestinationCoordinates(destinationDimId,false);
-			if(vec != null)
-				obj = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords((int)(float)vec.x, (int)(float)vec.z);
+		destinationDimId = destination;
+		prepareStaging();
+		setInFlight(true);
+		MinecraftForge.EVENT_BUS.post(new RocketLaunchEvent(this));
 
-			if(obj != null)
-				finalDest = obj.getOrbitingPlanetId();
-			else { 
-				setError(LibVulpes.proxy.getLocalizedString("error.rocket.destinationNotExist"));
-				return;
-			}
-		}
-
-		//If we're on a space station get the id of the planet, not the station
-		int thisDimId = this.worldObj.provider.dimensionId;
-		if(this.worldObj.provider.dimensionId == Configuration.stationDimId) {
-			ISpaceObject object = SpaceObjectManager.getSpaceManager().getSpaceStationFromBlockCoords((int)this.posX, (int)this.posZ);
-			if(object != null)
-				thisDimId = object.getProperties().getParentProperties().getId();
-		}
-
-		//Check to see if it's possible to reach.  A crewed rocket flies there itself through the space dimension,
-		//so the only hard limit is that leaving the home star system needs a warp core; an uncrewed rocket is
-		//transferred directly and so is still confined to its own planet/moon system.
-		if(finalDest != -1) {
-			boolean sameStar = DimensionManager.getInstance().getDimensionProperties(finalDest).getStarId()
-					== DimensionManager.getInstance().getDimensionProperties(thisDimId).getStarId();
-
-			if(stats.hasSeat()) {
-				if(!sameStar && !storage.hasWarpCore()) {
-					setError(LibVulpes.proxy.getLocalizedString("error.rocket.needWarpCore"));
-					return;
-				}
-			}
-			else if(!sameStar || !DimensionManager.getInstance().areDimensionsInSamePlanetMoonSystem(finalDest, thisDimId)) {
-				setError(LibVulpes.proxy.getLocalizedString("error.rocket.notSameSystem"));
-				return;
-			}
-		}
-
-		//TODO: Clean this logic a bit?
-		if(!stats.hasSeat() || ((DimensionManager.getInstance().isDimensionCreated(destinationDimId)) || destinationDimId == Configuration.stationDimId || destinationDimId == 0) ) { //Abort if destination is invalid
-
-			prepareStaging();
-
-			setInFlight(true);
-			Iterator<IInfrastructure> connectedTiles = connectedInfrastructure.iterator();
-
-			MinecraftForge.EVENT_BUS.post(new RocketLaunchEvent(this));
-
-			//Disconnect things linked to the rocket on liftoff
-			while(connectedTiles.hasNext()) {
-
-				IInfrastructure i = connectedTiles.next();
-				if(i.disconnectOnLiftOff()) {
-					disconnectInfrastructure(i);
-					connectedTiles.remove();
-				}
+		Iterator<IInfrastructure> iterator = connectedInfrastructure.iterator();
+		while (iterator.hasNext()) {
+			IInfrastructure infrastructure = iterator.next();
+			if (infrastructure.disconnectOnLiftOff()) {
+				disconnectInfrastructure(infrastructure);
+				iterator.remove();
 			}
 		}
 	}
@@ -1375,7 +1470,9 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 				infrastructureCoords.add(new BlockPosition(coords[0], coords[1], coords[2]));
 			}
 		}
-		destinationDimId = nbt.getInteger("destinationDimId");
+		destinationDimId = nbt.hasKey("destinationDimId") ? nbt.getInteger("destinationDimId") : -1;
+		descentTicksRemaining = nbt.hasKey("descentTicksRemaining") ? nbt.getInteger("descentTicksRemaining") : DESCENT_TIMER;
+		strandedTicks = nbt.getInteger("strandedTicks");
 		lastDimensionFrom = nbt.getInteger("lastDimensionFrom");
 
 		//Satallite
@@ -1407,6 +1504,8 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 		}
 
 		nbt.setInteger("destinationDimId", destinationDimId);
+		nbt.setInteger("descentTicksRemaining", descentTicksRemaining);
+		nbt.setInteger("strandedTicks", strandedTicks);
 
 		writeStagingNBT(nbt);
 
@@ -1503,9 +1602,6 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 				storage.world.glListDirty = true;
 			}
 		}
-		else if(packetId == PacketType.SEND_PLANET_DATA.ordinal()) {
-			nbt.setInteger("selection", in.readInt());
-		}
 	}
 
 	@Override
@@ -1515,19 +1611,40 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			storage.writeToNetwork(out);
 			out.writeInt(comeFromDimID);
 		}
-		else if(id == PacketType.SEND_PLANET_DATA.ordinal()) {
-			if(worldObj.isRemote)
-				out.writeInt(container.getSelectedSystem());
-			else {
-				TileGuidanceComputer guidanceComputer = storage.getFirstTileEntity(TileGuidanceComputer.class);
-				if(guidanceComputer != null) {
-					ItemStack stack = guidanceComputer.getStackInSlot(0);
-					if(stack != null && stack.getItem() == AdvancedRocketryItems.itemPlanetIdChip) {
-						out.writeInt(((ItemPlanetIdentificationChip)AdvancedRocketryItems.itemPlanetIdChip).getDimensionId(stack));
-					}
-				}
-			}
+
+	}
+
+	@Override
+	public void useNetworkData(EntityPlayer player, Side side, byte id, NBTTagCompound nbt) {
+		if (id == ISpaceTraveler.PACKET_ID && (side != Side.SERVER || player != riddenByEntity)) return;
+		ISpaceTraveler.super.useNetworkData(player, side, id, nbt);
+	}
+
+	private boolean canSetRoute(EntityPlayer player) {
+		return player == riddenByEntity || (!isInFlight() && canInteractWithContainer(player));
+	}
+
+	@Nullable
+	public String getPlanetSelectionProblem(int selection) {
+		if (!isInSpace() && (isInOrbit() || isInFlight())) return "error.flight.routeLocked";
+		TileGuidanceComputer computer = storage == null ? null : storage.getGuidanceComputer();
+		ItemStack chip = computer == null ? null : computer.getStackInSlot(0);
+		if (chip == null || chip.getItem() != AdvancedRocketryItems.itemPlanetIdChip)
+			return "error.flight.noPlanetChip";
+		DimensionManager dimensions = DimensionManager.getInstance();
+		if (!dimensions.canTravelTo(selection) || !isPlanetKnown(dimensions.getDimensionProperties(selection))
+				|| selection == spaceDimId || selection == Configuration.stationDimId)
+			return "error.flight.unreachable";
+		if (isInSpace()) {
+			SimUniverse.SimBody target = getNavigationTarget(selection);
+			if (target == null) return "error.flight.unreachable";
+			int originStar = getSelectorOrigin().getStarId();
+			if (!storage.hasWarpCore() && originStar != dimensions.getDimensionProperties(selection).getStarId())
+				return "error.rocket.needWarpCore";
+			return null;
 		}
+		String problem = getLaunchProblem(selection);
+		return "error.flight.noFuel".equals(problem) ? null : problem;
 	}
 
 	@Override
@@ -1574,18 +1691,27 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			AdvancedRocketry.proxy.changeClientPlayerWorld(this.worldObj);
 		}
 		else if(id == PacketType.OPEN_PLANET_SELECTION.ordinal()) {
+			if (storage == null || !canSetRoute(player)) return;
 			player.openGui(LibVulpes.instance, GuiHandler.guiId.MODULARFULLSCREEN.ordinal(), player.worldObj, this.getEntityId(), -1,0);
 		}
-		else if(id == PacketType.SEND_PLANET_DATA.ordinal()) {
-			TileGuidanceComputer guidanceComputer = storage.getGuidanceComputer();
-			ItemStack stack = guidanceComputer == null ? null : guidanceComputer.getStackInSlot(0);
-			if(stack != null && stack.getItem() == AdvancedRocketryItems.itemPlanetIdChip) {
-				((ItemPlanetIdentificationChip)AdvancedRocketryItems.itemPlanetIdChip).setDimensionId(stack, nbt.getInteger("selection"));
-
-				//Send data back to sync destination dims
-				if(!worldObj.isRemote) {
-					PacketHandler.sendToPlayersTrackingEntity(new PacketEntity(this, (byte)PacketType.SEND_PLANET_DATA.ordinal()), this);
+		else if (id == PacketType.SEND_PLANET_DATA.ordinal()) {
+			if (nbt == null || !nbt.hasKey("selection")) return;
+			int selection = nbt.getInteger("selection");
+			if (side == Side.SERVER) {
+				if (!canSetRoute(player)) return;
+				String problem = getPlanetSelectionProblem(selection);
+				if (problem != null) {
+					player.addChatMessage(new ChatComponentTranslation(problem));
+					return;
 				}
+			}
+			TileGuidanceComputer computer = storage == null ? null : storage.getGuidanceComputer();
+			ItemStack stack = computer == null ? null : computer.getStackInSlot(0);
+			if (stack != null && stack.getItem() == AdvancedRocketryItems.itemPlanetIdChip) {
+				((ItemPlanetIdentificationChip)AdvancedRocketryItems.itemPlanetIdChip).setDimensionId(stack, selection);
+				destinationDimId = selection;
+				if (side == Side.SERVER)
+					PacketHandler.sendToPlayersTrackingEntity(new PacketEntity(this, id, nbt), this);
 			}
 		}
 		else if(id == PacketType.DISCONNECT_INFRASTRUCTURE.ordinal()) {
@@ -1603,8 +1729,9 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			MinecraftForge.EVENT_BUS.post(new RocketEvent.RocketLandedEvent(this));
 		}
 		else if(id == PacketType.SHOW_ERROR.ordinal() && worldObj.isRemote) {
-			errorStr = nbt.getString("error");
-			lastErrorTime = worldObj.getTotalWorldTime();
+			String[] args = new String[nbt.getInteger("argCount")];
+			for (int i = 0; i < args.length; i++) args[i] = nbt.getString("arg" + i);
+			sendFlightNotice(nbt.getString("noticeKey"), nbt.getBoolean("warning"), args);
 		}
 		else if(id >= STATION_LOC_OFFSET + BUTTON_ID_OFFSET) {
 			int id2 = id - (STATION_LOC_OFFSET + BUTTON_ID_OFFSET) - 1;
@@ -1681,9 +1808,9 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 
 	@Override
 	public List<ModuleBase> getModules(int ID, EntityPlayer player) {
-		List<ModuleBase> modules;
-		//If the rocket is flight don't load the interface
-		modules = new LinkedList<>();
+		List<ModuleBase> modules = new LinkedList<>();
+
+		if (storage == null) return modules;
 
 		if(ID == GuiHandler.guiId.MODULAR.ordinal()) {
 			//Backgrounds
@@ -1693,8 +1820,13 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 				modules.add(new ModuleImage(173, 168, new IconResource(98, 168, 78, 3, CommonResources.genericBackground)));
 			}
 
-			//Fuel
-			modules.add(new ModuleProgress(192, 7, 0, new ProgressBarImage(2, 173, 12, 71, 17, 6, 3, 69, 1, 1, ForgeDirection.UP, TextureResources.rocketHud), this));
+			if (worldObj.isRemote) modules.add(new ModuleBase(178, 6) {
+				@Override
+				@SideOnly(Side.CLIENT)
+				public void renderBackground(GuiContainer gui, int x, int y, int mouseX, int mouseY, FontRenderer font) {
+					renderFlightSummary(x + offsetX, y + offsetY, font);
+				}
+			});
 
 			//TODO DEBUG tiles!
 			List<TileEntity> tiles = storage.getGUItiles();
@@ -1716,9 +1848,18 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 			modules.add(new ModuleButton(180, 114, 1, LibVulpes.proxy.getLocalizedString("msg.entity.rocket.seldst"), this,  zmaster587.libVulpes.inventory.TextureResources.buttonBuild, 64,20));
 			//modules.add(new ModuleText(180, 114, "Inventories", 0x404040));
 
-			//Warp is only offered where it can actually be used - adrift in space, with a core aboard
-			if(worldObj.provider.dimensionId == spaceDimId && storage.hasWarpCore())
-				modules.add(new ModuleButton(180, 88, BUTTON_ID_WARP, LibVulpes.proxy.getLocalizedString("msg.entity.rocket.warp"), this, zmaster587.libVulpes.inventory.TextureResources.buttonBuild, 64, 20));
+			if (isInSpace()) {
+				modules.add(new ModuleButton(180, 88, BUTTON_ID_WARP, flightText("warp"), this,
+						zmaster587.libVulpes.inventory.TextureResources.buttonBuild, 64, 20) {
+					@Override
+					@SideOnly(Side.CLIENT)
+					public void renderBackground(GuiContainer gui, int x, int y, int mouseX, int mouseY, FontRenderer font) {
+						SimUniverse.SimBody target = getNavigationTarget();
+						setEnabled(getWarpProblem(target, target == null ? 0 : getWarpFuelCost(target)) == null);
+						super.renderBackground(gui, x, y, mouseX, mouseY, font);
+					}
+				});
+			}
 		}
 		else {
 			TileGuidanceComputer guidanceComputer = storage.getGuidanceComputer();
@@ -1765,15 +1906,50 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 				DimensionProperties properties = getSelectorOrigin();
 				while(properties.getParentProperties() != null) properties = properties.getParentProperties();
 
-				if(storage.hasWarpCore())
-					container = new ModulePlanetSelector(properties.getStarId(), zmaster587.libVulpes.inventory.TextureResources.starryBG, this, this, true);
-				else
-					container = new ModulePlanetSelector(properties.getId(), zmaster587.libVulpes.inventory.TextureResources.starryBG, this, false);
+				container = new ModulePlanetSelector(properties.getStarId(),
+						zmaster587.libVulpes.inventory.TextureResources.starryBG, this, this, true);
+				container.setSelectedSystem(getGuidanceDestination());
 				container.setOffset(1000, 1000);
 				modules.add(container);
 			}
 		}
 		return modules;
+	}
+
+	@SideOnly(Side.CLIENT)
+	private void renderFlightSummary(int x, int y, FontRenderer font) {
+		int destination = getGuidanceDestination();
+		String status;
+		String detail = "";
+		if (isInSpace()) {
+			SimUniverse.SimBody target = getNavigationTarget();
+			int cost = target == null ? 0 : getWarpFuelCost(target);
+			String problem = getWarpProblem(target, cost);
+			status = problem == null ? flightText("warpReady") : StatCollector.translateToLocalFormatted(problem, cost, getFuelAmount());
+			if (target != null && storage.hasWarpCore())
+				detail = flightText("warpCost", cost) + "\n" + (cost <= getFuelAmount() ? flightText("warpRemaining", getFuelAmount() - cost) : "");
+			if (target != null) destination = target.getLandingDimId();
+		}
+		else {
+			String problem = getLaunchProblem(destination);
+			status = isInFlight() ? flightText(isInOrbit() ? "phase.descent" : "phase.ascent")
+					: isInOrbit() ? flightText("phase.orbit")
+					: problem == null ? flightText("phase.ready") : StatCollector.translateToLocal(problem);
+		}
+
+		font.drawString(font.trimStringToWidth(getDestinationName(destination), 68), x, y, 0x202020);
+		font.drawString(font.trimStringToWidth(getFuelLabel(), 68), x, y + 11, 0x202020);
+		int row = 0;
+		String notice = getFlightNotice();
+		for (Object line : font.listFormattedStringToWidth(notice.isEmpty() ? status + "\n" + detail : notice, 68)) {
+			if (row == 6) break;
+			font.drawString((String)line, x, y + 23 + row * 9, notice.isEmpty() || !isFlightWarning() ? 0x303030 : 0x9c301d);
+			row++;
+		}
+	}
+
+	public String getFuelLabel() {
+		return Configuration.rocketRequireFuel ? flightText("fuel", getFuelAmount(), getFuelCapacity()) : flightText("fuelFree");
 	}
 
 	/**
@@ -1806,8 +1982,8 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 
 	@Override
 	public float getNormallizedProgress(int id) {
-		if(id == 0)
-			return getFuelAmount()/(float)getFuelCapacity();
+		if (id == 0 && getFuelCapacity() > 0)
+			return Math.min(1f, getFuelAmount() / (float)getFuelCapacity());
 		return 0;
 	}
 
@@ -1858,16 +2034,16 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 	 * target and charges the fuel, so all this has to get right is which body the player picked.
 	 */
 	private void requestWarp() {
-		TileGuidanceComputer computer = storage == null ? null : storage.getGuidanceComputer();
-		int target = computer == null ? -1 : computer.getDestinationDimId(worldObj.provider.dimensionId, (int)posX, (int)posZ);
-
-		if(target == -1) {
-			setError(LibVulpes.proxy.getLocalizedString("error.rocket.destinationNotExist"));
+		SimUniverse.SimBody target = getNavigationTarget();
+		int cost = target == null ? 0 : getWarpFuelCost(target);
+		String problem = getWarpProblem(target, cost);
+		if (problem != null) {
+			sendFlightNotice(problem, true, Integer.toString(cost), Integer.toString(getFuelAmount()));
 			return;
 		}
 
 		NBTTagCompound nbt = new NBTTagCompound();
-		nbt.setInteger(ISpaceTraveler.NBT_TARGET, target);
+		nbt.setInteger(ISpaceTraveler.NBT_TARGET, target.getLandingDimId());
 		nbt.setInteger(ISpaceTraveler.NBT_DISTANCE, 0);
 		PacketHandler.sendToServer(new PacketEntity(this, ISpaceTraveler.PACKET_ID, nbt));
 	}
@@ -1910,7 +2086,9 @@ public class EntityRocket extends EntityRocketBase implements INetworkEntity, ID
 
 	@Override
 	public void onSelectionConfirmed(Object sender) {
-		PacketHandler.sendToServer(new PacketEntity(this, (byte)PacketType.SEND_PLANET_DATA.ordinal()));
+		NBTTagCompound nbt = new NBTTagCompound();
+		nbt.setInteger("selection", ((ModulePlanetSelector)sender).getSelectedSystem());
+		PacketHandler.sendToServer(new PacketEntity(this, (byte)PacketType.SEND_PLANET_DATA.ordinal(), nbt));
 	}
 
 	@Override

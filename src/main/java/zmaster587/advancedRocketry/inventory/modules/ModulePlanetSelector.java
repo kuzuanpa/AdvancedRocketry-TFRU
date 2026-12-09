@@ -12,6 +12,7 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ICrafting;
 import net.minecraft.util.MathHelper;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.StatCollector;
 import org.jetbrains.annotations.NotNull;
 import org.lwjgl.opengl.GL11;
 import zmaster587.advancedRocketry.api.Configuration;
@@ -20,6 +21,7 @@ import zmaster587.advancedRocketry.api.dimension.solar.IGalaxy;
 import zmaster587.advancedRocketry.api.dimension.solar.StellarBody;
 import zmaster587.advancedRocketry.dimension.DimensionManager;
 import zmaster587.advancedRocketry.dimension.DimensionProperties;
+import zmaster587.advancedRocketry.entity.EntityRocket;
 import zmaster587.advancedRocketry.inventory.IPlanetDefiner;
 import zmaster587.advancedRocketry.inventory.TextureResources;
 import zmaster587.libVulpes.LibVulpes;
@@ -361,8 +363,29 @@ public class ModulePlanetSelector extends ModuleContainerPan implements IButtonI
 	@Override
 	public void renderForeground(int guiOffsetX, int guiOffsetY, int mouseX,
 								 int mouseY, float zLevel, @NotNull GuiContainer gui, FontRenderer font) {
-		super.renderForeground(guiOffsetX, guiOffsetY, mouseX, mouseY, zLevel, gui,
-				font);
+		super.renderForeground(guiOffsetX, guiOffsetY, mouseX, mouseY, zLevel, gui, font);
+		if (!(hostTile instanceof EntityRocket)) return;
+
+		EntityRocket rocket = (EntityRocket)hostTile;
+		int width = Math.max(1, gui.width - 20);
+		boolean hasSelectedBody = selectedSystem != -1 && !isStar(selectedSystem);
+		String target;
+		String status;
+		String problem = null;
+		if (hasSelectedBody) {
+			DimensionProperties destination = DimensionManager.getInstance().getDimensionProperties(selectedSystem);
+			target = EntityRocket.flightText("target", destination.getName());
+			problem = rocket.getPlanetSelectionProblem(selectedSystem);
+			status = problem == null ? EntityRocket.flightText("chartReady") : StatCollector.translateToLocal(problem);
+		}
+		else {
+			target = EntityRocket.flightText("noTarget");
+			status = EntityRocket.flightText("chartHint");
+		}
+
+		font.drawStringWithShadow(font.trimStringToWidth(target, width), 10 - guiOffsetX, gui.height - 30 - guiOffsetY, 0x80DFF5);
+		font.drawStringWithShadow(font.trimStringToWidth(status, width), 10 - guiOffsetX, gui.height - 18 - guiOffsetY,
+				problem == null ? 0xFFFFFF : 0xFFD27A);
 	}
 
 	@Override
@@ -491,7 +514,8 @@ public class ModulePlanetSelector extends ModuleContainerPan implements IButtonI
 		}
 		//Confirm selection
 		else if(buttonId == -2) {
-			if(!isStar(selectedSystem)) {
+			if (selectedSystem != -1 && !isStar(selectedSystem)) {
+				if (hostTile instanceof EntityRocket && ((EntityRocket)hostTile).getPlanetSelectionProblem(selectedSystem) != null) return;
 				hostTile.onSelectionConfirmed(this);
 				Minecraft.getMinecraft().thePlayer.closeScreen();
 			}
